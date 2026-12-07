@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <meta name="theme-color" content="#0a0c10" />
+    <title>我是大帝 · 像素修仙</title>
+    <link rel="stylesheet" href="/css/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <div id="stage">
+        <canvas id="game" width="384" height="216"></canvas>
+
+        <!-- HUD -->
+        <div id="hud" class="hud hidden">
+          <div class="hud-left">
+            <div class="player-card">
+              <div class="pc-top">
+                <span id="hud-name">林砚</span>
+                <span id="hud-realm">炼气三层</span>
+              </div>
+              <div class="bar hp"><div id="hp-fill"></div><span id="hp-text">56/56</span></div>
+              <div class="bar qi"><div id="qi-fill"></div><span id="qi-text">38/38</span></div>
+              <div class="pc-bottom">
+                <span id="hud-lingshi">灵石 20</span>
+                <span id="hud-time">第1日 · 辰时</span>
+              </div>
+            </div>
+            <div class="hud-location"><span id="hud-location">青云村</span></div>
+            <div id="hud-formation" class="hud-formation hidden"></div>
+          </div>
+          <div class="hud-right">
+            <button id="hud-auto-attack" class="hud-btn auto-attack" type="button" title="自动普攻 (T)" aria-label="自动普攻" aria-pressed="true">自</button>
+            <button class="hud-btn" data-panel="character" title="角色 (C)">道</button>
+            <button class="hud-btn" data-panel="party" title="队伍 (P)">队</button>
+            <button class="hud-btn" data-panel="inventory" title="行囊 (I)">囊</button>
+            <button class="hud-btn" data-panel="quests" title="任务 (Q)">卷</button>
+            <button class="hud-btn" data-panel="settings" title="设置">设</button>
+            <button class="hud-btn" data-panel="saves" title="存档">存</button>
+            <button id="hud-record" class="hud-btn" title="录制视频">录</button>
+            <button class="hud-btn" data-panel="help" title="帮助 (H)">?</button>
+          </div>
+        </div>
+
+        <div id="quest-tracker" class="quest-tracker hidden">
+          <div class="qt-label">当前</div>
+          <div class="qt-title" id="qt-title"></div>
+          <div class="qt-objective" id="qt-objective"></div>
+        </div>
+
+        <div id="ai-badge" class="ai-badge hidden">灵识</div>
+
+        <div id="pill-bar" class="pill-bar hidden" aria-label="丹药快捷栏"></div>
+        <div id="skill-bar" class="skill-bar hidden" aria-label="技能快捷栏"></div>
+
+        <div id="interact-prompt" class="interact-prompt hidden">
+          <kbd>E</kbd><span id="interact-text"></span>
+        </div>
+
+        <div id="toast-layer" class="toast-layer"></div>
+
+        <!-- 对话 -->
+        <section id="dialogue" class="overlay dialogue-overlay hidden">
+          <div class="dialogue-frame">
+            <div class="portrait-wrap">
+              <canvas id="dlg-portrait" width="96" height="112"></canvas>
+              <div class="affinity" id="dlg-affinity">陌生</div>
+              <div class="meetings" id="dlg-meetings"></div>
+            </div>
+            <div class="dlg-body">
+              <header class="dlg-head">
+                <div class="dlg-name-wrap">
+                  <h2 id="dlg-name">陆伯</h2>
+                  <span id="dlg-title">青云村村长</span>
+                </div>
+                <div class="dlg-badges">
+                  <button id="dlg-memory-btn" class="badge-btn" title="查看他/她记得的事">灵识记忆</button>
+                  <span id="dlg-ai-badge" class="badge ai"></span>
+                  <button id="dlg-close" class="icon-btn" title="结束交谈">✕</button>
+                </div>
+              </header>
+              <div id="dlg-log" class="dlg-log"></div>
+              <div id="dlg-actions" class="dlg-actions"></div>
+              <div id="dlg-input-row" class="dlg-input-row hidden">
+                <input id="dlg-input" type="text" maxlength="200" autocomplete="off" placeholder="说些什么…（Enter 发送）" />
+                <button id="dlg-send" class="primary-btn">传音</button>
+              </div>
+              <div id="dlg-hint" class="dlg-hint"></div>
+            </div>
+            <aside id="dlg-memory" class="dlg-memory hidden">
+              <div class="mem-head">
+                <h3>他 / 她 记得</h3>
+                <button id="dlg-memory-close" class="icon-btn">✕</button>
+              </div>
+              <div id="dlg-memory-content" class="mem-content"></div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- 战斗 -->
+        <section id="combat" class="overlay combat-overlay hidden">
+          <div class="combat-frame">
+            <header class="combat-head">
+              <h2 id="combat-title">遭遇</h2>
+              <div id="combat-sub" class="combat-sub"></div>
+            </header>
+            <div class="combat-body">
+              <aside class="combat-side-panel team-panel" aria-label="我方战斗队">
+                <div class="combat-side-title">我方</div>
+                <div id="combat-allies" class="combat-side-list"></div>
+              </aside>
+
+              <div class="combat-stage">
+                <div class="combat-arena">
+                  <div class="fighter player-side" id="combat-player-side">
+                    <div class="fighter-kicker">我方</div>
+                    <div class="fighter-name" id="combat-player-name">林砚</div>
+                    <div class="fighter-portrait"><canvas id="combat-player" width="96" height="120"></canvas></div>
+                    <div class="fighter-vitals">
+                      <div class="vital-row hp"><span>气血</span><b id="combat-php-text">0/0</b><div class="bar hp"><div id="combat-php"></div></div></div>
+                      <div class="vital-row qi"><span>灵力</span><b id="combat-pqi-text">0/0</b><div class="bar qi"><div id="combat-pqi"></div></div></div>
+                    </div>
+                  </div>
+                  <div class="vs">VS</div>
+                  <div class="fighter enemy-side" id="enemy-side">
+                    <div class="fighter-kicker">敌方</div>
+                    <div class="fighter-name" id="combat-enemy-name"></div>
+                    <div class="fighter-portrait"><canvas id="combat-enemy" width="200" height="200"></canvas></div>
+                    <div class="fighter-vitals">
+                      <div class="vital-row hp"><span>气血</span><b id="combat-ehp-text">0/0</b><div class="bar hp enemy"><div id="combat-ehp"></div></div></div>
+                      <div class="vital-row qi"><span>灵力</span><b id="combat-eqi-text">0/0</b><div class="bar qi enemy"><div id="combat-eqi"></div></div></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="combat-log-panel">
+                  <div class="combat-section-label">战况</div>
+                  <div id="combat-log" class="combat-log"></div>
+                </div>
+              </div>
+
+              <aside class="combat-side-panel enemy-panel" aria-label="敌方战斗队">
+                <div class="combat-side-title">敌方</div>
+                <div id="combat-enemies" class="combat-side-list" aria-label="敌方编队"></div>
+              </aside>
+            </div>
+            <div id="combat-actions" class="combat-actions"></div>
+          </div>
+        </section>
+
+        <!-- 通用面板 -->
+        <div id="panel-layer" class="overlay hidden">
+          <div class="panel">
+            <header class="panel-head">
+              <h2 id="panel-title"></h2>
+              <button id="panel-close" class="icon-btn">✕</button>
+            </header>
+            <div id="panel-body" class="panel-body"></div>
+          </div>
+        </div>
+
+        <!-- 确认框 -->
+        <div id="confirm-layer" class="overlay hidden">
+          <div class="confirm-box">
+            <p id="confirm-text"></p>
+            <div class="confirm-actions">
+              <button id="confirm-no" class="ghost-btn">再想想</button>
+              <button id="confirm-yes" class="primary-btn">确定</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 标题 -->
+        <div id="title-screen">
+          <canvas id="title-canvas" width="384" height="216"></canvas>
+          <div class="title-vignette"></div>
+          <div class="title-content">
+            <div class="title-top">
+              <div class="title-eyebrow">像素修仙 · 一念入道</div>
+              <h1>我是大帝</h1>
+              <p class="title-sub">一剑一世界，一忆一故人</p>
+            </div>
+            <div class="title-menu">
+              <label class="name-field">
+                <span>道号</span>
+                <input id="name-input" maxlength="8" value="林砚" autocomplete="off" spellcheck="false" />
+              </label>
+              <button id="btn-continue" class="menu-btn hidden">继续旅程</button>
+              <button id="btn-new" class="menu-btn primary">新的轮回</button>
+              <button id="btn-title-settings" class="menu-btn ghost">灵识设置</button>
+              <div class="title-ai" id="title-ai-status">正在感知灵识…</div>
+            </div>
+            <div class="title-foot">
+              WASD / 方向键移动 · E 交互 · J 普攻 · T 自动普攻 · I 行囊 · Q 任务 · C 角色 · B 兵器职业 · M 拍卖 · H 帮助
+            </div>
+          </div>
+        </div>
+
+        <!-- 开局择道：选定英雄后不可更改 -->
+        <div id="hero-select" class="hero-select hidden">
+          <div class="hero-panel">
+            <h2>择 道</h2>
+            <p class="hero-tip">道途一经择定，此生不可更改。每人本命六法：四法随境界而悟，二法须寻得传承功法。</p>
+            <div id="hero-list" class="hero-list"></div>
+            <div class="hero-actions">
+              <button id="hero-cancel" class="menu-btn ghost" type="button">返回</button>
+              <button id="hero-confirm" class="menu-btn primary" type="button">以此身入道</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="fade-layer"></div>
+
+        <!-- 托管跨图进度 -->
+        <div id="travel-bar" class="travel-bar hidden">
+          <div id="travel-label" class="travel-label">前往…</div>
+          <div class="travel-track"><div id="travel-fill" class="travel-fill"></div></div>
+        </div>
+
+        <!-- 录像指示 -->
+        <button id="rec-indicator" class="rec-indicator hidden" type="button">● 录制中 00:00 · 点击停止</button>
+
+        <div id="mobile-controls" class="mobile-controls hidden">
+          <div class="dpad">
+            <button data-key="up" class="dpad-btn up">▲</button>
+            <button data-key="left" class="dpad-btn left">◀</button>
+            <button data-key="down" class="dpad-btn down">▼</button>
+            <button data-key="right" class="dpad-btn right">▶</button>
+          </div>
+          <button id="mobile-attack" class="mobile-attack">J</button>
+          <button id="mobile-interact" class="mobile-interact">E</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/js/main.js"></script>
+  </body>
+</html>
