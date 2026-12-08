@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿import { ITEMS, MONSTERS, SKILLS, FORMATIONS, monsterStats, difficultyOf } from './data.js';
+﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿import { ITEMS, MONSTERS, SKILLS, FORMATIONS, COMPANIONS, monsterStats, difficultyOf } from './data.js';
 import { getCharacterSprite, drawMonsterPreview } from './sprites.js';
 
 const byId = (id) => document.getElementById(id);
@@ -99,6 +99,7 @@ export class Combat {
     const allyStep = () => {
       this.allyTimer = null;
       if (!alive()) return;
+      this.applyBondRegen();
       for (const ally of this.aliveAllies().filter((entry) => !entry.isPlayer)) {
         if (!alive()) break;
         this.companionAct(ally);
@@ -466,8 +467,8 @@ export class Combat {
     for (const id of (state?.party?.active || []).slice(0, 2)) {
       const st = this.game.companionStats(id);
       if (!st) continue;
-      // 法系同伴（医师/丹师/术士）灵力更充裕，随主角境界同步成长
-      const caster = ['医师', '丹师', '术士', '符师', '阵师'].includes(st.role);
+      // 法系同伴（医师/丹师/术士/蛊师）灵力更充裕，随主角境界同步成长
+      const caster = ['医师', '丹师', '术士', '符师', '阵师', '蛊师'].includes(st.role);
       const maxQi = Math.max(30, Math.round(this.game.maxQi * (caster ? 0.6 : 0.35)));
       this.allies.push({
         key: id,
@@ -482,6 +483,9 @@ export class Combat {
         skills: st.skills || [st.skill],
         bond: st.bond,
         role: st.role,
+        healRatio: st.healRatio,
+        healBoost: st.healBoost,
+        supportBoost: st.supportBoost,
       });
     }
     this.renderAllies();
@@ -566,6 +570,23 @@ export class Combat {
     }
   }
 
+  // 月露润泽：与苏清月结为道侣且上阵时，战斗中每 5 秒为主角回复气血。
+  applyBondRegen() {
+    if (!this.open || this.ending) return;
+    const perks = this.game.bondPerks?.();
+    if (!perks?.regenPct) return;
+    const now = Date.now();
+    if (now < (this.bondRegenUntil || 0)) return;
+    this.bondRegenUntil = now + 5000;
+    const state = this.game.state;
+    if (!state || state.hp <= 0 || state.hp >= this.game.maxHp) return;
+    const heal = Math.max(1, Math.round(this.game.maxHp * perks.regenPct));
+    state.hp = Math.min(this.game.maxHp, state.hp + heal);
+    const source = COMPANIONS[perks.regenSource]?.name || '道侣';
+    this.log(`${source}气息与你相连（${COMPANIONS[perks.regenSource]?.bond?.perkName || '道侣之力'}），你气血恢复 ${heal} 点。`, 'heal');
+    this.updateBars();
+  }
+
   // 同伴依次行动，随后敌方回合
   companionPhase() {
     const queue = this.aliveAllies().filter((a) => !a.isPlayer);
@@ -594,8 +615,8 @@ export class Combat {
         .filter((a) => a.hp > 0 && a.hp < a.maxHp)
         .sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
       if (hurt) {
-        // 治疗按目标最大气血的比例回复（约 16%，道侣 20%）
-        const heal = Math.max(1, Math.round(hurt.maxHp * (ally.bond ? 0.2 : 0.16)));
+        // 治疗按目标最大气血的比例回复（约 16%；结缘道侣比例与效率更高）
+        const heal = Math.max(1, Math.round(hurt.maxHp * (ally.healRatio || 0.16) * (ally.healBoost || 1)));
         hurt.hp = Math.min(hurt.maxHp, hurt.hp + heal);
         if (hurt.isPlayer && this.game.state) this.game.state.hp = hurt.hp;
         this.log(`${ally.name}施展「${healSkill.name}」，${hurt.name}气血恢复 ${heal} 点。`, 'heal');
@@ -609,7 +630,7 @@ export class Combat {
     if (supportSkill) {
       const state = this.game.state;
       if (state && state.qi < this.game.maxQi) {
-        const gain = Math.min(supportSkill.qi || 20, this.game.maxQi - state.qi);
+        const gain = Math.min(Math.round((supportSkill.qi || 20) * (ally.supportBoost || 1)), this.game.maxQi - state.qi);
         state.qi += gain;
         this.log(`${ally.name}施展「${supportSkill.name}」，你的灵力恢复 ${gain} 点。`, 'heal');
       }
@@ -806,7 +827,7 @@ export class Combat {
       this.turnLock = true;
       this.renderActions();
     }
-    const crit = Math.random() < 0.12;
+    const crit = Math.random() < 0.12 + (this.game.bondPerks?.().playerCrit || 0);
     const pierce = this.game.state.flags.includes('stele_insight') ? 0.35 : 0;
     let damage = this.game.atk * 1.55 - this.enemyDefense * (1 - pierce) * 0.75;
     damage = Math.max(1, Math.round(damage * rand(0.88, 1.12)));
@@ -856,7 +877,7 @@ export class Combat {
       return;
     }
 
-    const crit = Math.random() < 0.16;
+    const crit = Math.random() < 0.16 + (this.game.bondPerks?.().playerCrit || 0);
     const pierce = (skill.pierce || 0) + (this.game.state.flags.includes('stele_insight') ? 0.35 : 0);
     let damage = this.game.atk * (skill.power || 1) * (1.55 + this.game.progression.skillPower()) - this.enemyDefense * (1 - pierce) * 0.75;
     damage = Math.max(1, Math.round(damage * rand(0.9, 1.14)));
@@ -1070,6 +1091,7 @@ export class Combat {
       if (!this.open || run !== this.runId) return;
       if (!list.length) {
         if (this.formationTick()) return;
+        this.applyBondRegen();
         this.game.progression.data.buffs.forEach((buff) => { buff.turns -= 1; });
         this.game.progression.data.buffs = this.game.progression.data.buffs.filter((buff) => buff.turns > 0);
         if (this.ending) return;

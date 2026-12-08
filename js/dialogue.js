@@ -264,7 +264,10 @@ export class Dialogue {
     this.clearActions();
     this.clearLog();
     if (scene.npcId && NPCS[scene.npcId] && NPCS[scene.npcId] !== this.current) {
-      this.current = NPCS[scene.npcId];
+      // 庆典嘉宾是临时定义（带 ceremony 标记）；换用标准 NPC 定义时必须保留该标记，
+      // 否则对话关闭时不会触发 finishRealmCeremony，读档后会重播庆典。
+      const keepCeremony = Boolean(this.current?.ceremony || scene.ceremony);
+      this.current = keepCeremony ? { ...NPCS[scene.npcId], ceremony: true } : NPCS[scene.npcId];
       this.setNpcHeader(this.current);
       this.refreshAffinityBadge();
     }

@@ -2451,6 +2451,11 @@ kbd {
   pointer-events: auto;
 }
 
+/* 电脑端：移动控制组只保留 J/E 两键，隐藏方向键（键盘 WASD 已够用） */
+body.desktop-hud .dpad {
+  display: none;
+}
+
 .dpad-btn {
   position: absolute;
   width: 3.4em;
@@ -2486,8 +2491,8 @@ kbd {
 .mobile-interact,
 .mobile-attack {
   position: absolute;
-  right: 5%;
-  bottom: 7%;
+  right: 4.5%;
+  bottom: 6.5%;
   width: 3.6em;
   height: 3.6em;
   border-radius: 50%;
@@ -2499,24 +2504,48 @@ kbd {
   touch-action: none;
 }
 
-/* 挥剑键：叠在交互键上方 */
+/* 挥剑键：叠在交互键上方，两键构成右下角内圈 */
 .mobile-attack {
-  bottom: 22%;
+  bottom: 20%;
   border-color: rgba(217, 95, 95, 0.6);
   background: rgba(217, 95, 95, 0.16);
   color: #f0c8a8;
 }
 
-/* 自由战斗技能栏 */
+/* 自由战斗技能栏：右下方扇形排列，J/E 两键为圆心，
+   四个技能沿圆弧等半径、等角度（间隔 50°，跨 150°）均匀分布，下方两槽向右下展开 */
 .skill-bar {
   position: absolute;
-  left: 58%;
-  bottom: 5.2%;
-  transform: translateX(-50%);
-  display: flex;
-  gap: 0.45em;
-  pointer-events: auto;
+  inset: 0;
+  display: block;
+  pointer-events: none;
   z-index: 6;
+}
+
+.skill-bar .skill-slot {
+  right: calc(4.5% + 1.8em);
+  bottom: calc(13.25% + 1.8em);
+  transform-origin: 100% 100%;
+  transform: rotate(var(--sk-angle, -65deg)) translate(9.5em) rotate(calc(-1 * var(--sk-angle, -65deg)))
+    translate(var(--sk-nudge, 0em, 0em));
+}
+
+.skill-bar .skill-slot:nth-child(1) {
+  --sk-angle: -65deg;
+}
+
+.skill-bar .skill-slot:nth-child(2) {
+  --sk-angle: -115deg;
+}
+
+.skill-bar .skill-slot:nth-child(3) {
+  --sk-angle: -165deg;
+  --sk-nudge: 1.4em, 0em;
+}
+
+.skill-bar .skill-slot:nth-child(4) {
+  --sk-angle: -215deg;
+  --sk-nudge: 1.4em, 0em;
 }
 
 /* 自由战斗丹药栏：技能栏上方，按品阶由高到低最多四件 */
@@ -2563,19 +2592,22 @@ kbd {
 }
 
 .skill-slot {
-  position: relative;
+  position: absolute;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.1em;
-  min-width: 3.9em;
-  padding: 0.35em 0.5em 0.4em;
-  border-radius: 0.4em;
+  justify-content: center;
+  gap: 0.05em;
+  width: 4.8em;
+  height: 4.8em;
+  padding: 0.2em;
+  border-radius: 50%;
   border: 1px solid rgba(201, 168, 106, 0.45);
   background: rgba(10, 13, 18, 0.78);
   color: var(--gold-bright);
   font-size: clamp(9px, 0.72cqw, 13px);
   cursor: pointer;
+  pointer-events: auto;
   touch-action: manipulation;
 }
 
@@ -2606,11 +2638,18 @@ kbd {
 
 .skill-name {
   white-space: nowrap;
+  max-width: 4.3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .skill-cost {
   font-size: 0.78em;
   color: rgba(111, 200, 232, 0.85);
+  white-space: nowrap;
+  max-width: 4.3em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .skill-cd {
@@ -2622,11 +2661,504 @@ kbd {
   font-size: 1.05em;
   color: #cfe6f2;
   background: rgba(6, 8, 12, 0.55);
-  border-radius: 0.4em;
+  border-radius: 50%;
 }
 
 .skill-cd:empty {
   display: none;
+}
+
+/* ---------------- 道侣结缘庆典 ---------------- */
+.bond-ceremony {
+  position: absolute;
+  inset: 0;
+  z-index: 90;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 42%, rgba(52, 26, 34, 0.92), rgba(8, 5, 10, 0.97) 70%);
+  cursor: pointer;
+}
+
+.bond-ceremony .bc-backdrop {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 34%, rgba(232, 120, 120, 0.16), transparent 46%),
+    repeating-linear-gradient(90deg, transparent 0 23px, rgba(255, 255, 255, 0.016) 23px 24px);
+  animation: bcGlow 5s ease-in-out infinite alternate;
+}
+
+@keyframes bcGlow {
+  from { opacity: 0.72; }
+  to { opacity: 1; }
+}
+
+.bond-ceremony .bc-lanterns {
+  position: absolute;
+  top: 6%;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: space-around;
+  pointer-events: none;
+}
+
+.bond-ceremony .bc-lanterns i {
+  width: 1.6vmin;
+  height: 2.4vmin;
+  border-radius: 50% 50% 46% 46%;
+  background: radial-gradient(circle at 50% 40%, #ffdf9e, #e8784a 78%);
+  box-shadow: 0 0 2.4vmin rgba(232, 150, 80, 0.55);
+  animation: bcSway 3.4s ease-in-out infinite alternate;
+}
+
+.bond-ceremony .bc-lanterns i:nth-child(2) { animation-delay: 0.6s; }
+.bond-ceremony .bc-lanterns i:nth-child(3) { animation-delay: 1.2s; }
+.bond-ceremony .bc-lanterns i:nth-child(4) { animation-delay: 1.8s; }
+
+@keyframes bcSway {
+  from { transform: rotate(-7deg) translateY(0); }
+  to { transform: rotate(7deg) translateY(0.5vmin); }
+}
+
+.bond-ceremony .bc-particles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.bond-ceremony .bc-dot {
+  position: absolute;
+  top: 104%;
+  width: var(--bc-size, 8px);
+  height: var(--bc-size, 8px);
+  background: var(--bc-color, #f6b8c8);
+  opacity: 0;
+  animation: bcRise var(--bc-dur, 4s) linear infinite;
+}
+
+/* 花瓣（苏清月）：椭圆两瓣 */
+.bc-dot--petal {
+  border-radius: 80% 20% 80% 20%;
+  transform: rotate(24deg);
+}
+
+/* 剑虹（沈墨）：细长光痕 */
+.bc-dot--sword {
+  width: calc(var(--bc-size, 8px) * 2.6);
+  height: 2px;
+  border-radius: 2px;
+  box-shadow: 0 0 6px rgba(140, 200, 250, 0.9);
+}
+
+/* 丹火（慕言）：圆粒火星 */
+.bc-dot--ember {
+  border-radius: 50%;
+  box-shadow: 0 0 8px rgba(248, 160, 90, 0.9);
+}
+
+/* 狐火（苏婉禾）：青焰菱形 */
+.bc-dot--foxfire {
+  border-radius: 50% 50% 50% 50% / 62% 62% 38% 38%;
+  transform: rotate(45deg);
+  box-shadow: 0 0 8px rgba(140, 230, 240, 0.85);
+}
+
+/* 凤羽（凌霜）：金羽长条 */
+.bc-dot--phoenix {
+  border-radius: 50% 50% 12% 12%;
+  transform: rotate(30deg);
+  box-shadow: 0 0 7px rgba(248, 210, 130, 0.85);
+}
+
+/* 枪缨（霍山河）：金红流光 */
+.bc-dot--spear {
+  width: calc(var(--bc-size, 8px) * 3);
+  height: 3px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #f8e0a0, #e8788a);
+  box-shadow: 0 0 8px rgba(248, 210, 140, 0.95);
+}
+
+/* 蛊雾（岑霄）：青雾团 */
+.bc-dot--mist {
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(168, 216, 176, 0.9), rgba(168, 216, 176, 0.15) 78%);
+  width: calc(var(--bc-size, 8px) * 2.2);
+  height: calc(var(--bc-size, 8px) * 2.2);
+  box-shadow: 0 0 10px rgba(150, 220, 180, 0.7);
+}
+
+@keyframes bcRise {
+  0% { transform: translate(0, 0) rotate(0deg); opacity: 0; }
+  8% { opacity: 0.95; }
+  100% { transform: translate(var(--bc-x, 0), -108vh) rotate(300deg); opacity: 0; }
+}
+
+.bond-ceremony .bc-stage {
+  position: absolute;
+  left: 50%;
+  bottom: 34%;
+  width: 60vmin;
+  height: 24vmin;
+  transform: translateX(-50%);
+}
+
+.bond-ceremony .bc-figure {
+  position: absolute;
+  bottom: 2.4vmin;
+  width: 9vmin;
+  height: 12vmin;
+  filter: drop-shadow(0 0 1.2vmin rgba(246, 184, 200, 0.35));
+  transition: left 2.2s cubic-bezier(0.34, 0.8, 0.4, 1), right 2.2s cubic-bezier(0.34, 0.8, 0.4, 1);
+}
+
+.bond-ceremony .bc-figure img {
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
+.bond-ceremony .bc-left { left: 6%; }
+.bond-ceremony .bc-right { right: 6%; }
+
+.bond-ceremony .bc-stage.walking .bc-left { left: 38%; }
+.bond-ceremony .bc-stage.walking .bc-right { right: 38%; }
+
+.bond-ceremony .bc-stage.walking .bc-figure img {
+  animation: bcStep 0.5s steps(2) infinite;
+}
+
+@keyframes bcStep {
+  0% { transform: translateY(0); }
+  50% { transform: translateY(-0.5vmin); }
+  100% { transform: translateY(0); }
+}
+
+.bond-ceremony .bc-knot {
+  position: absolute;
+  left: 50%;
+  bottom: 6vmin;
+  width: 6vmin;
+  height: 6vmin;
+  margin-left: -3vmin;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 3vmin;
+  color: #ffd8e0;
+  background: radial-gradient(circle, rgba(232, 110, 130, 0.85), rgba(232, 110, 130, 0.15) 72%);
+  border-radius: 50%;
+  transform: scale(0);
+  transition: transform 0.7s cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+.bond-ceremony .bc-stage.met .bc-knot { transform: scale(1); }
+
+.bond-ceremony .bc-ring {
+  position: absolute;
+  left: 50%;
+  bottom: 9vmin;
+  width: 4vmin;
+  height: 4vmin;
+  margin-left: -2vmin;
+  border: 2px solid rgba(246, 184, 200, 0.8);
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.bond-ceremony .bc-stage.met .bc-ring {
+  animation: bcRing 2.8s ease-out infinite;
+}
+
+@keyframes bcRing {
+  0% { transform: scale(0.6); opacity: 0.9; }
+  100% { transform: scale(6); opacity: 0; }
+}
+
+.bond-ceremony .bc-ground {
+  position: absolute;
+  left: 50%;
+  bottom: 1vmin;
+  width: 100%;
+  height: 2vmin;
+  transform: translateX(-50%);
+}
+
+.bond-ceremony .bc-ground i {
+  position: absolute;
+  top: 0;
+  height: 2px;
+  width: 34%;
+  background: linear-gradient(90deg, transparent, rgba(246, 184, 200, 0.5), transparent);
+}
+
+.bond-ceremony .bc-ground i:first-child { left: 8%; }
+.bond-ceremony .bc-ground i:last-child { right: 8%; }
+
+.bond-ceremony .bc-caption-wrap {
+  position: absolute;
+  left: 50%;
+  bottom: 7%;
+  width: min(84%, 60vmin);
+  transform: translateX(-50%);
+  text-align: center;
+}
+
+.bond-ceremony .bc-caption {
+  min-height: 4.6em;
+  font-size: clamp(11px, 1.9vmin, 17px);
+  line-height: 1.75;
+  color: #f2e6df;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85);
+  opacity: 0;
+  transform: translateY(0.6em);
+  transition: opacity 0.7s ease, transform 0.7s ease;
+}
+
+.bond-ceremony .bc-caption.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.bond-ceremony .bc-title {
+  margin-top: 0.6em;
+  font-size: clamp(20px, 3.6vmin, 34px);
+  letter-spacing: 0.42em;
+  text-indent: 0.42em;
+  color: #f6c8d4;
+  text-shadow: 0 0 18px rgba(232, 110, 130, 0.65), 0 2px 6px rgba(0, 0, 0, 0.9);
+  animation: bcTitle 1.2s ease-out;
+}
+
+@keyframes bcTitle {
+  0% { opacity: 0; transform: scale(1.4); letter-spacing: 0.8em; }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+.bond-ceremony .bc-perk {
+  margin-top: 0.55em;
+  font-size: clamp(10px, 1.6vmin, 14px);
+  color: rgba(214, 232, 240, 0.92);
+}
+
+.bond-ceremony .bc-continue {
+  margin-top: 1em;
+  padding: 0.5em 1.6em;
+  font-size: clamp(12px, 1.7vmin, 15px);
+  color: #ffe6ec;
+  background: linear-gradient(180deg, rgba(214, 96, 120, 0.95), rgba(160, 56, 80, 0.95));
+  border: 1px solid rgba(255, 210, 220, 0.6);
+  border-radius: 2em;
+  cursor: pointer;
+  animation: bcPulse 1.8s ease-in-out infinite alternate;
+}
+
+.bond-ceremony .bc-continue:hover { filter: brightness(1.12); }
+
+@keyframes bcPulse {
+  from { box-shadow: 0 0 0.6vmin rgba(246, 184, 200, 0.5); }
+  to { box-shadow: 0 0 2vmin rgba(246, 184, 200, 0.95); }
+}
+
+.bond-ceremony .bc-skip {
+  position: absolute;
+  right: 1.4em;
+  bottom: 1em;
+  font-size: clamp(10px, 1.4vmin, 12px);
+  color: rgba(255, 255, 255, 0.4);
+}
+
+.bond-ceremony .hidden {
+  display: none;
+}
+
+/* ---------------- 大境界突破 · 宗门庆贺过场 ---------------- */
+.realm-cinema {
+  position: absolute;
+  inset: 0;
+  z-index: 85;
+  overflow: hidden;
+  cursor: pointer;
+  color: var(--text);
+  font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+}
+
+.realm-cinema .rc-shade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(to bottom, rgba(3, 5, 8, 0.64) 0%, rgba(3, 5, 8, 0.08) 23%, transparent 48%, rgba(3, 5, 8, 0.2) 62%, rgba(3, 5, 8, 0.9) 100%),
+    radial-gradient(ellipse at 50% 42%, transparent 42%, rgba(3, 5, 8, 0.34) 100%);
+}
+
+.realm-cinema .rc-letterbox {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 4.5%;
+  background: #030406;
+  pointer-events: none;
+}
+
+.realm-cinema .rc-top { top: 0; }
+.realm-cinema .rc-bottom { bottom: 0; height: 5.5%; }
+
+.realm-cinema .rc-chapter {
+  position: absolute;
+  top: 8.5%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.18em 0.8em;
+  font-family: "STKaiti", "KaiTi", "Songti SC", serif;
+  font-size: clamp(15px, 2.3cqw, 27px);
+  letter-spacing: 0.32em;
+  text-indent: 0.32em;
+  white-space: nowrap;
+  color: #f4dfaa;
+  text-shadow: 0 0 16px rgba(242, 207, 121, 0.55), 0 2px 5px #000;
+  pointer-events: none;
+  animation: rcChapterIn 1.25s ease-out both;
+}
+
+.realm-cinema .rc-chapter::before,
+.realm-cinema .rc-chapter::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 1.8em;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(242, 207, 121, 0.72));
+}
+
+.realm-cinema .rc-chapter::before { right: 100%; }
+.realm-cinema .rc-chapter::after { left: 100%; transform: scaleX(-1); }
+
+@keyframes rcChapterIn {
+  from { opacity: 0; letter-spacing: 0.62em; }
+  to { opacity: 1; letter-spacing: 0.32em; }
+}
+
+.realm-cinema .rc-chapter.fading {
+  opacity: 0;
+  transition: opacity 0.65s ease;
+}
+
+.realm-cinema .rc-location {
+  position: absolute;
+  top: 9.5%;
+  left: 3%;
+  font-size: clamp(9px, 1.05cqw, 13px);
+  letter-spacing: 0.12em;
+  color: rgba(226, 218, 198, 0.72);
+  text-shadow: 0 1px 4px #000;
+  pointer-events: none;
+}
+
+.realm-cinema .rc-skip {
+  position: absolute;
+  top: 8.8%;
+  right: 3%;
+  z-index: 2;
+  padding: 0.32em 0.8em;
+  border: 1px solid rgba(238, 217, 168, 0.28);
+  background: rgba(8, 10, 14, 0.48);
+  color: rgba(238, 230, 214, 0.72);
+  font-size: clamp(9px, 1cqw, 12px);
+  cursor: pointer;
+}
+
+.realm-cinema .rc-skip:hover {
+  color: #fff2cc;
+  border-color: rgba(238, 217, 168, 0.62);
+  background: rgba(20, 24, 32, 0.76);
+}
+
+.realm-cinema .rc-dialogue {
+  position: absolute;
+  left: 50%;
+  bottom: 8.5%;
+  width: min(90%, 72em);
+  min-height: 5.2em;
+  transform: translateX(-50%);
+  padding: 0.85em 1.25em 0.75em;
+  border: 1px solid rgba(201, 168, 106, 0.38);
+  border-left: 3px solid rgba(238, 217, 168, 0.82);
+  background: linear-gradient(110deg, rgba(10, 13, 19, 0.95), rgba(15, 19, 27, 0.88));
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55), inset 0 0 24px rgba(201, 168, 106, 0.035);
+  pointer-events: none;
+}
+
+.realm-cinema .rc-speaker {
+  min-height: 1.35em;
+  margin-bottom: 0.28em;
+  font-family: "STKaiti", "KaiTi", "Songti SC", serif;
+  font-size: clamp(12px, 1.45cqw, 18px);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: #eed9a8;
+}
+
+.realm-cinema .rc-text {
+  min-height: 2.9em;
+  font-size: clamp(11px, 1.3cqw, 16px);
+  line-height: 1.65;
+  letter-spacing: 0.035em;
+  color: #eee8dc;
+  opacity: 0;
+  transform: translateY(5px);
+  transition: opacity 0.28s ease, transform 0.28s ease;
+}
+
+.realm-cinema .rc-text.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.realm-cinema .rc-next {
+  margin-top: 0.2em;
+  text-align: right;
+  font-size: clamp(8px, 0.9cqw, 11px);
+  color: rgba(201, 194, 180, 0.5);
+  animation: rcNextPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes rcNextPulse {
+  0%, 100% { opacity: 0.42; }
+  50% { opacity: 0.88; }
+}
+
+.realm-cinema-active .hud,
+.realm-cinema-active .quest-tracker,
+.realm-cinema-active #interact-prompt,
+.realm-cinema-active #pill-bar,
+.realm-cinema-active #skill-bar,
+.realm-cinema-active #mobile-controls,
+.realm-cinema-active #ai-badge,
+.realm-cinema-active #travel-bar,
+.realm-cinema-active .toast-layer {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* 队伍面板：好感度条与道侣加成 */
+.bond-aff-bar {
+  height: 5px;
+  margin-top: 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.bond-aff-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, rgba(214, 96, 120, 0.9), rgba(246, 184, 200, 0.95));
+  transition: width 0.3s ease;
+}
+
+.bond-perk {
+  color: #f6c8d4 !important;
 }
 
 .skill-empty {
@@ -2690,7 +3222,10 @@ kbd {
     bottom: 15%;
   }
   .mobile-attack {
-    bottom: 32%;
+    bottom: 28.5%;
+  }
+  .skill-bar .skill-slot {
+    bottom: calc(21.75% + 1.8em);
   }
 }
 

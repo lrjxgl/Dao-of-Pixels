@@ -1,9 +1,16 @@
 import { ITEMS, SKILLS, PROFESSIONS, RECIPES, FORMATIONS, WEAPONS } from './data.js';
-import { professionLevel, professionRank, PROFESSION_XP, tierMeta, gradeName, weaponStats, weaponSellValue, armorStats, armorSellValue, armorSetBonusStats, SKILL_RESEARCH, MIJI_OF, EXTRA_ITEMS, ARMORS, ARMOR_SETS, ARMOR_SLOTS, formationDurationDays, tianjiaoBaigongGoods, MATERIAL_PRICES, weaponKind, weaponUsableByHero, heroWeaponKind, baigongPrice } from './progression.js';
+import { professionLevel, professionRank, PROFESSION_XP, tierMeta, gradeName, weaponStats, weaponSellValue, armorStats, armorSellValue, armorSetBonusStats, armorSetTotalStats, SKILL_RESEARCH, MIJI_OF, EXTRA_ITEMS, ARMORS, ARMOR_SETS, ARMOR_SLOTS, tianjiaoBaigongGoods, MATERIAL_PRICES, weaponKind, weaponUsableByHero, heroWeaponKind, baigongPrice } from './progression.js';
 import { FORGE_MATERIALS } from './tier_content.js';
 
 const number = (value) => Math.max(0, Math.floor(Number(value) || 0));
 const statLabels = { atk: '攻击', def: '防御', hp: '气血', qi: '灵力', crit: '会心', lifesteal: '物理吸血', skillPower: '技能伤害' };
+
+// 统一格式化属性键值（百分比属性显示为百分比）。
+function formatStatEntries(stats) {
+  return Object.entries(stats || {})
+    .map(([key, value]) => `${statLabels[key] || key} +${['crit', 'lifesteal', 'skillPower'].includes(key) ? `${Math.round(value * 100)}%` : value}`)
+    .join(' · ');
+}
 const recipeSystem = (professionId) => ({ alchemist: 'pill', formation_master: 'formation', artificer: 'weapon' })[professionId];
 
 export class ProgressionUI {
@@ -163,7 +170,27 @@ export class ProgressionUI {
 
     // 护具：头冠 / 护甲 / 护手 / 战靴 / 腰带，同套触发套装加成
     if (showArmors) {
-    body.appendChild(this.ui.node('div', 'section-title', `护具 ${data.armors.length} 件`));
+    const armorTitle = this.ui.node('div', 'section-title');
+    armorTitle.appendChild(this.ui.node('span', '', `护具 ${data.armors.length} 件`));
+    const staleSales = this.p.staleArmorSales();
+    const staleValue = staleSales.reduce((sum, entry) => sum + entry.value, 0);
+    const tierLimit = this.game.playerItemTier() - 2;
+    const staleSellButton = actions(
+      `一键出售过时护具${staleSales.length ? `（${staleSales.length} 件 · ${staleValue} 石）` : ''}`,
+      () => {
+        const preview = this.p.staleArmorSales();
+        if (!preview.length) return;
+        const total = preview.reduce((sum, entry) => sum + entry.value, 0);
+        this.ui.confirm(
+          `出售全部过时护具？\n\n将出售 ${preview.length} 件（等阶不高于 ${tierLimit} 阶），共获得 ${total} 灵石。\n已装备的护具与当前等阶两阶以内的护具会保留；兵器、阵图、丹药和材料不受影响。`,
+          () => this.run(() => this.p.sellStaleArmors()),
+        );
+      },
+    );
+    staleSellButton.disabled = staleSales.length === 0;
+    staleSellButton.title = `只出售等阶比玩家低两阶及以上的护具（当前 ≤ ${tierLimit} 阶）；已装备的护具不会出售`;
+    armorTitle.appendChild(staleSellButton);
+    body.appendChild(armorTitle);
     // 套装一览：显示套装与配件，集齐可一键换装；另提供各部位最优的自动换装
     const equippedIds = Object.values(data.equippedArmor || {});
     const setToolbar = this.ui.node('div', 'prog-actions');
@@ -179,7 +206,7 @@ export class ProgressionUI {
       const row = this.ui.node('div', `skill-row${status.complete ? ' equipped' : ''}`);
       const info = this.ui.node('div', 'skill-info');
       const nameRow = this.ui.node('div', 'skill-name-row');
-      nameRow.appendChild(this.ui.node('span', 's-name', set.name));
+      nameRow.appendChild(this.ui.node('span', 's-name', `${set.name}（${ARMORS[set.pieces[0]]?.tier || '?'} 阶）`));
       nameRow.appendChild(this.ui.node('span', 'skill-tag', set.attackType === 'magic' ? '魔法系' : '物理系'));
       nameRow.appendChild(this.ui.node('span', 'skill-tag', `已拥有 ${ownedPieces.length}/${set.pieces.length}`));
       const statusText = status.complete
@@ -197,6 +224,7 @@ export class ProgressionUI {
         }).join(' · ')}`),
       );
       info.appendChild(this.ui.node('div', 's-cost', `全套额外奖励合计（不含配件基础属性；${set.attackType === 'magic' ? '魔法道途' : '物理道途'}穿齐全部 ${set.pieces.length} 件后生效，缺件或道途不符均不激活）：${this.setBonusText(armorSetBonusStats(set))}`));
+      info.appendChild(this.ui.node('div', 's-cost', `全套总属性（全部配件基础属性 + 上述额外奖励）：${formatStatEntries(armorSetTotalStats(set))}`));
       row.appendChild(info);
       const setButtons = this.ui.node('div', 'prog-actions');
       if (complete) setButtons.appendChild(actions('一键换装', () => this.run(() => this.p.equipArmorSet(setId))));
@@ -243,6 +271,7 @@ export class ProgressionUI {
             ? `已穿齐，但此套为${set.attackType === 'magic' ? '魔法系' : '物理系'}，与当前道途不符，套装效果不激活`
             : `需${set.attackType === 'magic' ? '魔法道途' : '物理道途'}穿齐全部 ${set.pieces.length} 件才激活（当前${setRow?.count || 0}/${set.pieces.length}，缺件不生效）`;
           info.appendChild(this.ui.node('div', 's-cost', `${active ? '整套已激活，额外奖励已计入角色属性' : inactiveText}：${this.setBonusText(armorSetBonusStats(set))}`));
+          info.appendChild(this.ui.node('div', 's-cost', `全套总属性（配件基础 + 额外奖励）：${formatStatEntries(armorSetTotalStats(set))}`));
         }
         row.appendChild(info);
         const armorButtons = this.ui.node('div', 'prog-actions');
@@ -278,7 +307,7 @@ export class ProgressionUI {
       info.appendChild(name);
       info.appendChild(this.ui.node('div', 's-desc', def.desc));
       info.appendChild(this.ui.node('div', 's-cost', `作用范围 ${this.p.formationRadiusTiles(def)} 格：仅身处阵域内时获得属性，离开后失效；多座阵域重叠时逐座叠加。`));
-      info.appendChild(this.ui.node('div', 's-cost', `一次性消耗：布阵后此卷消失，无法收起或移阵；有效期 ${formationDurationDays(def)} 天（游戏时间），到期自动散去。`));
+      info.appendChild(this.ui.node('div', 's-cost', `一次性消耗：布阵后此卷消失，无法收起或移阵；有效期半天（游戏时间），到期自动散去。`));
       row.appendChild(info);
       row.appendChild(actions('布阵', () => this.run(() => this.p.equipFormation(inst.uid))));
       formations.appendChild(row);
@@ -601,7 +630,7 @@ export class ProgressionUI {
       .filter((formation) => (formation.tier || 1) <= 3 && (formation.tier || 1) <= playerTier)
       .sort((a, b) => a.tier - b.tier || a.grade - b.grade || a.price - b.price);
     body.appendChild(this.ui.node('p', 'mem-empty', `阵法阁由墨衍长老执掌，只售一至三阶现成阵图。当前为 ${this.game.realmName}，可购入不高于 ${playerTier} 阶的货物；持有灵石 ${number(s.lingshi)}。`));
-    body.appendChild(this.ui.node('p', 'mem-empty', '购买后阵图以独立实例进入「兵器·阵法」，不会自动装备。阵法有效期为一日，可在阵法盘中布阵、激活；高阶阵图请前往临江城或皇城百工坊。'));
+    body.appendChild(this.ui.node('p', 'mem-empty', '购买后阵图以独立实例进入「兵器·阵法」，不会自动装备。阵法有效期为半天，可在阵法盘中布阵、激活；高阶阵图请前往临江城或皇城百工坊。'));
     const list = this.ui.node('div', 'prog-list');
     for (const formation of entries) {
       const meta = tierMeta('formation', formation.tier, formation.grade || 0);

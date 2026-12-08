@@ -540,7 +540,7 @@ function xuanTest(game) {
           g.addFlag('met_xuan');
           g.setStage(11);
           grantSkill(g, 'taixu_jianyi');
-          g.addExp(60);
+          g.addQuestExp(60);
           dlg.playScript({
             npcId: 'xuan_chenzi',
             lines: [
@@ -973,44 +973,50 @@ function tianDaoScript(game) {
 function realmCeremonyScript(game, target) {
   const isYuanying = target === 27;
   const isHuashen = target === 36;
+  const isLianxu = target === 45;
+  // 合体及以后的大境界：由宗主玄阳真人主持授职。
+  const elderLines = {
+    54: [
+      npc('合体归元，道域自成。恭喜执法长老——从今日起，宗门刑律与护山剑阵便交由你执掌。'),
+      sys('宗门身份已提升：执法长老。演武场四周的剑意，因你的归来而愈发昂扬。'),
+    ],
+    63: [
+      npc('大乘证道，法力如渊。奉宗主法旨：自今日起，你升任太虚剑宗大长老，与我共掌诸峰。'),
+      sys('宗门身份已提升：大长老。长老令入手沉甸甸的，那是替后来者撑起的一片天。'),
+    ],
+    72: [
+      npc('准帝临世，帝道法则已在山门之上显形。自今日起，你便是我宗太上长老。'),
+      sys('宗门身份已提升：太上长老。全宗弟子躬身相贺，声浪直上云霄。'),
+    ],
+    81: [
+      npc('以剑证道，登临大帝。自今日起，你便是我宗老祖，亦是太虚剑宗永远的道碑。'),
+      sys('宗门身份已提升：老祖。九州剑气朝山门而来，太虚剑意自此与帝道同辉。'),
+    ],
+  };
   const lines = isYuanying
     ? [
-        npc('一道雷光散入气海，元婴端坐丹田，周身灵力生生不息。恭喜小师弟，自此已非寻常筑基修士可比！'),
-        sys('太虚山门·广场。师兄弟们从四面八方赶来，脸上皆是掩不住的喜色。'),
-        npc('我就知道你能行！方才天劫之威惊动了半座山门，我们还在替你捏一把汗。'),
-        npc('今日当浮一大白！你且先稳固元婴，明日演武场，咱们再好好讨教一番。'),
+        npc('好小子，真让你把元婴天劫扛下来了！方才雷光冲起时，我们在演武场都替你捏着一把汗。'),
+        npc('不过先别光顾着高兴。元婴初成，气海与神识都要重新温养；今日且好好稳固境界，明日再来演武场，我陪你走两招。'),
         sys('宗门身份：元婴真传。师兄弟的祝贺让广场上的紧张气氛散去，只余笑声与剑光。'),
       ]
     : isHuashen
       ? [
-          sys('太虚山门·广场。数道长虹自外门诸峰掠来，长老们衣袂猎猎，齐齐落在广场之前。'),
           npc('元婴化神，神识出游，法力通玄。我太虚剑宗又多了一位中流砥柱！'),
           npc('奉掌门法旨：自今日起，你名列外门长老，可参外门议事、传功授艺，并享长老月例。'),
           npc('宗门兴衰，不在一人一剑。往后外门弟子的修行与历练，也要多劳你费心了。'),
           sys('宗门身份已提升：外门长老。'),
         ]
-      : [
-          sys('太虚山门·广场。内门长老们踏云而来，剑意冲霄，向这位新晋炼虚道主颔首致意。'),
-          npc('炼虚合道，举手投足皆能引动天地灵气。恭喜，从今日起你便是我宗内门长老。'),
-          npc('不过，境界越高，肩上的因果越重。近日妖兽森林妖气异动，已有不少行商与弟子失踪。'),
-          sys('一位身穿月白剑裙的女修越众而出，眉眼清亮，剑穗上系着一枚赤色妖丹。'),
-          npc('我是云晚晴，奉宗门之命调查妖兽森林。此次妖兽数量异常，深处还有一头裂天妖王。'),
-          npc('我正缺一位能正面压住妖王的剑修同行。你可愿与我走一趟？先清剿六只森林妖兽，再合力诛杀妖王。'),
-        ];
-  const doneLabel = isYuanying ? '多谢诸位师兄' : isHuashen ? '谨领长老之位' : '愿往妖兽森林';
-  const options = isYuanying || isHuashen
-    ? [{
-        label: doneLabel,
-        primary: true,
-        action: (g, dlg) => {
-          if (isHuashen) {
-            g.addFlag('sect_outer_elder');
-            g.notify('你已成为太虚剑宗外门长老。', 'level');
-          }
-          dlg.close();
-        },
-      }]
-    : [
+      : isLianxu
+        ? [
+            npc('炼虚合道，举手投足皆能引动天地灵气。恭喜，从今日起你便是我宗内门长老。'),
+            npc('不过，境界越高，肩上的因果越重。近日妖兽森林妖气异动，已有不少行商与弟子失踪。'),
+            sys('一位身穿月白剑裙的女修越众而出，眉眼清亮，剑穗上系着一枚赤色妖丹。'),
+            npc('我是云晚晴，奉宗门之命调查妖兽森林。此次妖兽数量异常，深处还有一头裂天妖王。'),
+            npc('我正缺一位能正面压住妖王的剑修同行。你可愿与我走一趟？先清剿六只森林妖兽，再合力诛杀妖王。'),
+          ]
+        : elderLines[target] || [];
+  const options = isLianxu
+    ? [
         {
           label: '接受邀请，即刻前往妖兽森林',
           primary: true,
@@ -1032,8 +1038,24 @@ function realmCeremonyScript(game, target) {
             dlg.close();
           },
         },
-      ];
-  return { npcId: isYuanying ? 'shen_mo' : 'xuanji_laoren', ceremony: true, lines, options };
+      ]
+    : [{
+        label: isYuanying ? '多谢诸位师兄' : isHuashen ? '谨领长老之位' : '谨领职衔',
+        primary: true,
+        action: (g, dlg) => {
+          if (isHuashen) {
+            g.addFlag('sect_outer_elder');
+            g.notify('你已成为太虚剑宗外门长老。', 'level');
+          }
+          dlg.close();
+        },
+      }];
+  return {
+    npcId: isYuanying ? 'shen_mo' : isHuashen ? 'xuanji_laoren' : isLianxu ? 'yun_wanqing' : 'xuan_yang',
+    ceremony: true,
+    lines,
+    options,
+  };
 }
 
 function beastHuntScript(game) {
@@ -1079,11 +1101,10 @@ function beastHuntScript(game) {
           action: (g, dlg) => {
             g.state.side.beast_hunt = 3;
             g.addLingshi(12000);
-            g.addExp(18000, true);
             g.addItem('dahuan_dan', 3);
             g.addItem('yaodan', 3);
             g.addFlag('beast_hunt_complete');
-            g.notify('猎杀完成：灵石 +12000、修为 +18000、大还丹 ×3、妖丹 ×3', 'level');
+            g.notify('猎杀完成：灵石 +12000、大还丹 ×3、妖丹 ×3', 'level');
             g.save();
             dlg.close();
           },
@@ -1831,7 +1852,7 @@ function capLuJiuScript(game) {
                 g.state.side.cap_forge = 2;
                 g.state.weaponBonus += 2;
                 g.addLingshi(150);
-                g.addExp(120);
+                g.addQuestExp(120);
                 g.notify('淬火完成：攻击 +2，灵石 +150', 'level');
               }
               dlg.close();
@@ -1894,7 +1915,7 @@ function capShenScript(game) {
                 g.state.side.cap_herb = 2;
                 g.addLingshi(120);
                 g.addItem('peiyuan_dan', 2);
-                g.addExp(100);
+                g.addQuestExp(100);
                 g.notify('急单完成：灵石 +120，培元丹 ×2', 'item');
               }
               dlg.close();
@@ -1961,7 +1982,7 @@ function capKeScript(game) {
                 g.state.side.cap_oil = 2;
                 g.addLingshi(180);
                 g.addItem('ningshen_dan', 1);
-                g.addExp(140);
+                g.addQuestExp(140);
                 g.notify('灯油调好：灵石 +180，凝神丹 ×1', 'item');
               }
               dlg.close();
@@ -2024,7 +2045,7 @@ function capLeiScript(game) {
                 g.state.side.cap_armor = 2;
                 g.state.weaponBonus += 3;
                 g.addLingshi(220);
-                g.addExp(180);
+                g.addQuestExp(180);
                 g.notify('旧甲复原：攻击 +3，灵石 +220', 'level');
               }
               dlg.close();
@@ -2090,7 +2111,7 @@ function capJinScript(game) {
             action: (g, dlg) => {
               g.state.side.cap_auction = 2;
               g.addLingshi(300);
-              g.addExp(260);
+              g.addQuestExp(260);
               g.notify('一句话送到：灵石 +300', 'item');
               dlg.close();
             },
@@ -2108,6 +2129,110 @@ function capJinScript(game) {
     npcId: 'cap_jin',
     lines: [npc('安心这东西，比任何一件奇珍都贵。')],
     options: [{ label: '告辞', action: (_g, d) => d.close() }],
+  };
+}
+
+// ---------------- 皇城：退役枪教头霍山河（可邀同行） ----------------
+function huoShanheScript(game) {
+  const s = game.state;
+  if (s.party.members.includes('huo_shanhe')) {
+    return {
+      npcId: 'huo_shanhe',
+      lines: [
+        npc('行伍里的规矩：吃饭前先看四周。闯荡江湖也一样。'),
+        npc('你背后有人看着，放心往前走。'),
+      ],
+      options: [{ label: '告辞', action: (_g, d) => d.close() }],
+    };
+  }
+  if (s.stage < 24) {
+    return {
+      npcId: 'huo_shanhe',
+      lines: [
+        npc('小娃娃，脚下功夫没练稳，别往皇城的深水里趟。'),
+      ],
+      options: [{ label: '告辞', action: (_g, d) => d.close() }],
+    };
+  }
+  return {
+    npcId: 'huo_shanhe',
+    lines: [
+      sys('校场边的老人收枪而立，衣角虽旧，腰背笔直。'),
+      npc('我看你走路带风，出手有章法——是行过伍，还是闯过荡？'),
+      npc('皇城太平，我这杆枪三十年没喝过血。老骨头闲得发慌。'),
+      npc('你要走的路若是刀山，捎上我。金吾卫的枪，还没生锈。'),
+    ],
+    options: [
+      {
+        label: '邀他同行',
+        primary: true,
+        action: (g, dlg) => {
+          g.addFlag('companion_huo');
+          g.joinCompanion('huo_shanhe');
+          dlg.playScript({
+            npcId: 'huo_shanhe',
+            lines: [
+              npc('好！这就当我告老还乡——乡在路上。'),
+              sys('霍山河加入了队伍（枪客）。他将持枪为你破开正面之敌。'),
+            ],
+            options: [{ label: '同行', action: (_gg, d) => d.close() }],
+          });
+        },
+      },
+      { label: '再想想', action: (_g, d) => d.close() },
+    ],
+  };
+}
+
+// ---------------- 南疆十万大山：蛊寨猎手岑霄（可邀同行） ----------------
+function cenXiaoScript(game) {
+  const s = game.state;
+  if (s.party.members.includes('cen_xiao')) {
+    return {
+      npcId: 'cen_xiao',
+      lines: [
+        npc('进山带一人，出山带两人。这就是同袍。'),
+        npc('前面蛊雾重，跟着我的脚印走。'),
+      ],
+      options: [{ label: '告辞', action: (_g, d) => d.close() }],
+    };
+  }
+  if (s.stage < 35) {
+    return {
+      npcId: 'cen_xiao',
+      lines: [
+        npc('雾还没散。你这时候进山，祖灵也护不住。'),
+      ],
+      options: [{ label: '告辞', action: (_g, d) => d.close() }],
+    };
+  }
+  return {
+    npcId: 'cen_xiao',
+    lines: [
+      sys('雾林边的高个青年背着一篓竹蛊，正把毒虫一只只分拣进陶罐。'),
+      npc('你身上没有血腥气，毒物才没围上来。山里规矩，先记着。'),
+      npc('蛊寨的人手不够，我一个人清不了三道雾林的蛊巢。'),
+      npc('你要是肯往深处走，我跟你搭伙。你的剑开路，我的蛊殿后。'),
+    ],
+    options: [
+      {
+        label: '邀他同行',
+        primary: true,
+        action: (g, dlg) => {
+          g.addFlag('companion_cen');
+          g.joinCompanion('cen_xiao');
+          dlg.playScript({
+            npcId: 'cen_xiao',
+            lines: [
+              npc('行。祖灵看着呢，说出去的话不能收。'),
+              sys('岑霄加入了队伍（蛊师）。他以蛊为兵，毒雾灼敌之余还能为主角回护灵力。'),
+            ],
+            options: [{ label: '同行', action: (_gg, d) => d.close() }],
+          });
+        },
+      },
+      { label: '再想想', action: (_g, d) => d.close() },
+    ],
   };
 }
 
@@ -2262,12 +2387,12 @@ function capHanScript(game) {
                 if (p === 1) {
                   g.addLingshi(400);
                   g.state.weaponBonus += 4;
-                  g.addExp(300);
+                  g.addQuestExp(300);
                   g.addItem('ningshen_dan', 2);
                   g.notify('旧灯已交回：攻击 +4，灵石 +400', 'level');
                 } else {
                   g.addLingshi(150);
-                  g.addExp(100);
+                  g.addQuestExp(100);
                   g.notify('旧灯已送出：灵石 +150', 'item');
                 }
               }
@@ -2308,8 +2433,7 @@ function capZhouScript(game) {
         action: (g, dlg) => {
           if (!g.state.flags.includes('cap_info_teacher')) {
             g.addFlag('cap_info_teacher');
-            const gainedExp = g.addExp(80);
-            g.notify(gainedExp > 0 ? `听夫子讲了一段旧史：修为 +${gainedExp}` : '听夫子讲了一段旧史：修为已至圆满，需先渡劫方可继续增长', 'level');
+            g.notify('听夫子讲了一段旧史，若有所悟。', 'level');
           }
           dlg.close();
         },
@@ -2369,7 +2493,7 @@ function capAQiScript(game) {
                 g.state.side.cap_anvil = 2;
                 g.state.weaponBonus += 1;
                 g.addLingshi(80);
-                g.addExp(60);
+                g.addQuestExp(60);
                 g.notify('第一炉打成：攻击 +1，灵石 +80', 'level');
               }
               dlg.close();
@@ -2452,7 +2576,7 @@ function capXiaomanScript(game) {
                 g.state.side.cap_medicine = 2;
                 g.addLingshi(60);
                 g.addItem('jinkuang_yao', 2);
-                g.addExp(40);
+                g.addQuestExp(40);
                 g.notify('顺路单完成：灵石 +60，金疮药 ×2', 'item');
               }
               dlg.close();
@@ -2573,6 +2697,9 @@ export function storyFor(game, npcDef) {
     case 'ku_tong':
       return s.stage >= 7 ? kuTongScript(game) : null;
     case 'xuan_yang':
+      if (npcDef.ceremony && [54, 63, 72, 81].includes(game.pendingRealmCeremony)) {
+        return realmCeremonyScript(game, game.pendingRealmCeremony);
+      }
       return s.stage >= 17 ? xuanYangScript(game) : null;
     case 'shen_mo':
       if (npcDef.ceremony && game.pendingRealmCeremony === 27) return realmCeremonyScript(game, 27);
@@ -2621,6 +2748,10 @@ export function storyFor(game, npcDef) {
       return capJinScript(game);
     case 'zhao_ning':
       return princessScript(game);
+    case 'huo_shanhe':
+      return huoShanheScript(game);
+    case 'cen_xiao':
+      return cenXiaoScript(game);
     case 'cap_hanshi':
       return capHanScript(game);
     case 'cap_zhou_fuzi':

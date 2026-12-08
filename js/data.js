@@ -943,9 +943,11 @@ export function monsterStats(def, tier = 0, scale = 1, difficulty = null) {
     power,
     level,
     hp: Math.max(1, Math.round(def.hp * power * scale * diff.enemyHp)),
-    atk: Math.max(1, Math.round(def.atk * Math.pow(power, 0.75) * scale * diff.enemyAtk * npcAtkMult)),
+    // 全局攻击加成 +20%：提高战斗压力，与难度倍率、人形加成叠加
+    atk: Math.max(1, Math.round(def.atk * Math.pow(power, 0.75) * scale * diff.enemyAtk * 1.2 * npcAtkMult)),
     def: Math.max(1, Math.round(def.def * Math.pow(power, 0.7) * Math.sqrt(scale) * diff.enemyAtk)),
-    exp: Math.round(baseExp * roleMult * (diff.expReward ?? 1)),
+    // 全局修为收益 -15%：所有敌人（含精英/首领）的积分统一下调
+    exp: Math.round(baseExp * roleMult * 0.85 * (diff.expReward ?? 1)),
   };
 }
 
@@ -1779,6 +1781,26 @@ export const NPCS = {
       idle: ['我在墙下看了很多年的灯，没一盏是为我点的。'],
     },
   },
+  // —— 皇城 · 可结伴同行的退役枪教头（自由行走）——
+  huo_shanhe: {
+    id: 'huo_shanhe', name: '霍山河', title: '皇城 · 退役金吾卫枪教头', sprite: 'zhao_tieshan', ai: false,
+    map: 'capital', x: 36, y: 33, facing: 'down', color: '#d8a86a', wander: 7,
+    fallback: {
+      first: ['金吾卫的规矩：枪不出鞘，先看脚步。'],
+      again: ['皇城的日子太安稳，老骨头都想山道了。'],
+      idle: ['枪要立得住，人先站得直。', '这身力气，还能再护人二十年。'],
+    },
+  },
+  // —— 南疆十万大山 · 可结伴同行的蛊寨猎手（自由行走）——
+  cen_xiao: {
+    id: 'cen_xiao', name: '岑霄', title: '十万大山 · 蛊寨猎手', sprite: 'shen_mo', ai: false,
+    map: 'nanjiang', x: 10, y: 15, facing: 'down', color: '#8fb898', wander: 7,
+    fallback: {
+      first: ['山里的雾认生人。你走得不急，是懂规矩的。'],
+      again: ['蛊巢又深了三分，得再清一轮。'],
+      idle: ['祖灵看着进山的人，也看着出山的人。', '毒物不咬我，因为我先让它三分。'],
+    },
+  },
 };
 
 // ---------------- 同伴 ----------------
@@ -1787,6 +1809,7 @@ export const COMPANIONS = {
   su_qingyue: {
     id: 'su_qingyue',
     name: '苏清月',
+    gender: '女',
     title: '谷中医女 · 可结为道侣',
     sprite: 'su_qingyue',
     color: '#f0c8c8',
@@ -1804,10 +1827,21 @@ export const COMPANIONS = {
     ],
     join: { hint: '完成竹溪试炼后，可与她交谈邀她同行', stage: 3 },
     desc: '青云村出身，识百草、通医理。若结为道侣，疗伤之效更佳。',
+    // 道侣专属加成：好感度满百后缔结
+    bond: {
+      perkName: '月露润泽',
+      perkDesc: '战斗中每 5 秒为主角回复 2% 气血；清月疗伤效率更高',
+      selfHp: 1.25,
+      healRatio: 0.28,
+      healBoost: 1.4,
+      playerRegenPct: 0.02,
+      accent: 'petal',
+    },
   },
   shen_mo: {
     id: 'shen_mo',
     name: '沈墨',
+    gender: '男',
     title: '太虚剑宗 · 大师兄',
     sprite: 'shen_mo',
     color: '#b8d8f0',
@@ -1825,10 +1859,20 @@ export const COMPANIONS = {
     ],
     join: { hint: '论剑获胜后，可与师兄交谈邀他同行', stage: 9 },
     desc: '宗门大师兄，剑法冠绝外门。看似疏狂，实则最重情义。',
+    // 道侣专属加成：好感度满百后缔结
+    bond: {
+      perkName: '剑意相合',
+      perkDesc: '主角攻击 +12%；沈墨剑势更胜从前',
+      selfHp: 1.2,
+      selfAtk: 1.3,
+      playerAtk: 0.12,
+      accent: 'sword',
+    },
   },
   mu_yan: {
     id: 'mu_yan',
     name: '慕言',
+    gender: '女',
     title: '丹霞谷 · 丹房少主',
     sprite: 'mu_yan',
     color: '#e8c8d8',
@@ -1846,10 +1890,22 @@ export const COMPANIONS = {
     ],
     join: { hint: '知晓旧案真相后，可与慕言交谈化敌为友', stage: 18 },
     desc: '丹霞谷少主，傲而不恶。剑冢真相之后，与你并肩而行。',
+    // 道侣专属加成：好感度满百后缔结
+    bond: {
+      perkName: '丹火温养',
+      perkDesc: '主角灵力上限 +15%，丹火回灵加倍；慕言炉火更旺',
+      selfHp: 1.2,
+      selfAtk: 1.2,
+      selfQi: 1.3,
+      supportBoost: 2,
+      playerQi: 0.15,
+      accent: 'ember',
+    },
   },
   su_wanhe: {
     id: 'su_wanhe',
     name: '苏婉禾',
+    gender: '女',
     title: '狼王谷 · 白尾狐妖',
     sprite: 'su_qingyue',
     color: '#e8d4c0',
@@ -1867,10 +1923,20 @@ export const COMPANIONS = {
     ],
     join: { hint: '替她除掉灰鬃狼霸后，可邀她同行', stage: 20 },
     desc: '曾在雪夜救过狼崽的狐妖。九尾已白了七条，歌声温柔，却总被人负。',
+    // 道侣专属加成：好感度满百后缔结
+    bond: {
+      perkName: '狐火灼目',
+      perkDesc: '主角会心一击概率 +8%；婉禾九尾生风，出手更疾',
+      selfHp: 1.2,
+      selfAtk: 1.3,
+      playerCrit: 0.08,
+      accent: 'foxfire',
+    },
   },
   zhao_ning: {
     id: 'zhao_ning',
     name: '凌霜',
+    gender: '女',
     title: '皇城 · 微服出宫的公主',
     sprite: 'su_qingyue',
     color: '#f0d8a8',
@@ -1888,6 +1954,77 @@ export const COMPANIONS = {
     ],
     join: { hint: '皇城宫墙下遇见她时，可答应带她出宫', stage: 27 },
     desc: '在宫墙下看了十几年灯火的公主。剑是偷偷学的，江湖是偷偷想的。',
+    // 道侣专属加成：好感度满百后缔结
+    bond: {
+      perkName: '金枝同辉',
+      perkDesc: '主角气血上限 +12%；凌霜凤仪剑出，锋芒更盛',
+      selfHp: 1.25,
+      selfAtk: 1.25,
+      playerHp: 0.12,
+      accent: 'phoenix',
+    },
+  },
+  huo_shanhe: {
+    id: 'huo_shanhe',
+    name: '霍山河',
+    gender: '男',
+    title: '皇城 · 退役金吾卫枪教头',
+    sprite: 'zhao_tieshan',
+    color: '#d8a86a',
+    role: '枪客',
+    hp: 120,
+    atk: 17,
+    def: 9,
+    growth: { hp: 13, atk: 1.7, def: 0.8 },
+    skill: { name: '枪出如龙', kind: 'attack', power: 1.6, desc: '长枪直刺，一往无前' },
+    skills: [
+      { name: '枪出如龙', kind: 'attack', power: 1.6, realm: 0, desc: '长枪直刺，一往无前' },
+      { name: '破军突', kind: 'attack', power: 1.9, realm: 9, desc: '突步破阵，势不可挡' },
+      { name: '金枪不倒', kind: 'support', power: 1.2, qi: 24, realm: 18, desc: '枪意护身，为主角回复灵力' },
+      { name: '燎原百裂枪', kind: 'attack', power: 2.3, realm: 27, desc: '百裂枪影，燎原焚野' },
+    ],
+    join: { hint: '在皇城与他交谈后，可邀这位老教头同行', stage: 24 },
+    desc: '金吾卫退役教头，一杆铁枪守过皇城三十年。刀山火海里走过，最重同袍之义。',
+    // 道侣专属加成：好感度满百后缔结
+    bond: {
+      perkName: '铁壁同守',
+      perkDesc: '主角防御 +15%；山河枪架更稳',
+      selfHp: 1.25,
+      selfAtk: 1.2,
+      playerDef: 0.15,
+      accent: 'spear',
+    },
+  },
+  cen_xiao: {
+    id: 'cen_xiao',
+    name: '岑霄',
+    gender: '男',
+    title: '十万大山 · 蛊寨猎手',
+    sprite: 'shen_mo',
+    color: '#8fb898',
+    role: '蛊师',
+    hp: 105,
+    atk: 14,
+    def: 6,
+    growth: { hp: 12, atk: 1.5, def: 0.6 },
+    skill: { name: '引蛊噬敌', kind: 'attack', power: 1.5, desc: '放蛊噬敌，毒影缠身' },
+    skills: [
+      { name: '引蛊噬敌', kind: 'attack', power: 1.5, realm: 0, desc: '放蛊噬敌，毒影缠身' },
+      { name: '雾隐步', kind: 'attack', power: 1.7, realm: 9, desc: '雾中穿行，蛊随人至' },
+      { name: '蛊雾回息', kind: 'support', power: 1.1, qi: 26, realm: 18, desc: '蛊雾化息，为主角回复灵力' },
+      { name: '万蛊朝宗', kind: 'attack', power: 2.2, realm: 27, desc: '万蛊齐出，山雾皆兵' },
+    ],
+    join: { hint: '南疆十万大山蛊寨结识后，可邀他同行', stage: 35 },
+    desc: '十万大山蛊寨的青年猎手，懂蛊、懂毒、更懂山里的规矩。话少，认死理，认下的人便不会变。',
+    // 道侣专属加成：好感度满百后缔结
+    bond: {
+      perkName: '蛊雾反哺',
+      perkDesc: '主角伤敌时吸血 +6%；岑霄出手更狠',
+      selfHp: 1.2,
+      selfAtk: 1.25,
+      playerLifesteal: 0.06,
+      accent: 'mist',
+    },
   },
 };
 
@@ -2615,7 +2752,30 @@ export const MONSTER_SPAWNS = {
     { type: 'forest_ape', x: 38, y: 11, wander: 1.8, tierOverride: 45, groupId: 'forest_king_guard' },
     { type: 'forest_king', x: 33, y: 7, wander: 0.8, tierOverride: 45, boss: true, groupId: 'forest_king_guard', beastKing: true },
   ],
-  tomb: [],
+  // 后山古洞：玄尘子清修之地，仅有少量循阴气潜入的妖物
+  cave: [
+    { type: 'youyao', x: 10, y: 11, wander: 2.2 },
+    { type: 'shanxiao', x: 20, y: 7, wander: 2 },
+    { type: 'youhun_denglong', x: 8, y: 9, wander: 1.8, groupId: 'cave_lanterns' },
+    { type: 'youhun_denglong', x: 6, y: 11, wander: 1.8, groupId: 'cave_lanterns' },
+  ],
+  // 剑冢外冢：残剑与失约束的剑傀游荡，剑灵为主要威胁
+  tomb: [
+    { type: 'jianling', x: 10, y: 5, wander: 1.8, groupId: 'tomb_swords_a' },
+    { type: 'jianling', x: 18, y: 8, wander: 1.8, groupId: 'tomb_swords_a' },
+    { type: 'jianling', x: 23, y: 12, wander: 1.6 },
+    { type: 'jiankui', x: 6, y: 12, wander: 1.6 },
+    { type: 'youhun_denglong', x: 16, y: 16, wander: 1.6 },
+    { type: 'youhun_denglong', x: 25, y: 7, wander: 1.6 },
+  ],
+  // 剑冢中冢：剑灵试炼之地，青灯引魂，幽魂徘徊
+  midtomb: [
+    { type: 'jianling', x: 20, y: 6, wander: 1.8, groupId: 'midtomb_swords_a' },
+    { type: 'jianling', x: 19, y: 14, wander: 1.8, groupId: 'midtomb_swords_b' },
+    { type: 'jianling', x: 9, y: 9, wander: 1.8, groupId: 'midtomb_swords_b' },
+    { type: 'youhun_denglong', x: 6, y: 12, wander: 1.6 },
+    { type: 'youhun_denglong', x: 15, y: 11, wander: 1.6 },
+  ],
   linjiang: [{ type: 'shanxiao', x: 9, y: 9, wander: 2 }, { type: 'jianling', x: 31, y: 9, wander: 2 }, { type: 'blade_bandit', x: 12, y: 11, wander: 2.2 }],
   stele_forest: [{ type: 'youhun_denglong', x: 12, y: 8, wander: 1.5 }, { type: 'jianling', x: 25, y: 15, wander: 2 }, { type: 'bone_archer', x: 16, y: 10, wander: 1.8, groupId: 'stele_bone' }, { type: 'blood_bat', x: 28, y: 12, wander: 2.4 }],
   lake: [{ type: 'youyao', x: 21, y: 11, wander: 2 }, { type: 'shanxiao', x: 17, y: 18, wander: 1.5 }, { type: 'poison_toad', x: 29, y: 16, wander: 1.5 }],
@@ -2647,7 +2807,13 @@ export const MONSTER_SPAWNS = {
   eastsea: [{ type: 'youhun_denglong', x: 20, y: 20, wander: 1.5 }, { type: 'youyao', x: 21, y: 9, wander: 2 }, { type: 'abyss_fish', x: 26, y: 17, wander: 2 }, { type: 'abyss_fish', x: 30, y: 12, wander: 2 }],
   diling: [{ type: 'jianling', x: 21, y: 11, wander: 2 }, { type: 'youhun_denglong', x: 34, y: 19, wander: 1.5 }, { type: 'soul_priest', x: 28, y: 15, wander: 1.6 }, { type: 'bone_archer', x: 15, y: 18, wander: 1.8 }],
   ladder: [{ type: 'jianling', x: 20, y: 13, wander: 2 }, { type: 'youhun_denglong', x: 11, y: 3, wander: 1.5 }, { type: 'thunder_roc', x: 25, y: 9, wander: 2.2 }, { type: 'void_assassin', x: 16, y: 7, wander: 2 }],
-  innertomb: [],
+  // 剑冢内冢：剑魄战场之外仍有剑灵与引魂灯徘徊；剑魄任务怪由阶段逻辑单独刷新
+  innertomb: [
+    { type: 'jianling', x: 10, y: 13, wander: 1.6, groupId: 'innertomb_swords_a' },
+    { type: 'jianling', x: 18, y: 13, wander: 1.6, groupId: 'innertomb_swords_a' },
+    { type: 'youhun_denglong', x: 19, y: 16, wander: 1.5 },
+    { type: 'youhun_denglong', x: 5, y: 17, wander: 1.5 },
+  ],
 };
 
 export const CHESTS = {

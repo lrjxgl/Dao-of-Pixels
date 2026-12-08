@@ -3,6 +3,7 @@ import { HEROES, DEFAULT_HERO } from './heroes.js';
 import { ARMORS, MATERIAL_PRICES } from './progression.js';
 import { drawPortrait, getItemIcon, getCharacterSprite } from './sprites.js';
 import { ProgressionUI } from './progression_ui.js';
+import { playBondCeremony } from './ceremony.js';
 
 const byId = (id) => document.getElementById(id);
 const FORMATION_STAT_LABELS = { atk: '攻击', def: '防御', hp: '气血上限', qi: '灵力上限', crit: '会心' };
@@ -542,6 +543,7 @@ export class UI {
     right.appendChild(this.node('div', 'char-name', s.playerName || '林砚'));
     right.appendChild(heroLabel);
     right.appendChild(this.node('div', 'char-realm', this.game.realmName));
+    right.appendChild(this.node('div', 'char-realm', `宗门职衔 · ${this.game.sectPosition || '散修'}`));
 
     const stats = this.node('div', 'stat-grid');
     const stat = (label, value) => {
@@ -682,7 +684,7 @@ export class UI {
       body.appendChild(this.node('p', 'mem-empty', '尚未开始游戏。'));
       return;
     }
-    body.appendChild(this.node('p', 'mem-empty', `战斗队 ${s.party.active.length + 1} / 3 人：主角与 ${s.party.active.length} 名上阵同伴。同伴跟随你行走江湖，并在战斗中出手相助。`));
+    body.appendChild(this.node('p', 'mem-empty', `战斗队 ${s.party.active.length + 1} / 3 人：主角与 ${s.party.active.length} 名上阵同伴。与上阵同伴并肩杀敌可增进好感度，好感满百且两情相悦（异性）方可结为道侣；道侣数量不限，各有专属加成。`));
     // 只列出已成功邀请同行的道友
     const joinedIds = Object.keys(COMPANIONS).filter((id) => s.party.members.includes(id));
     if (!joinedIds.length) {
@@ -714,6 +716,22 @@ export class UI {
       // 同伴四式：已解锁的技能逐个列出
       const skillText = (st.skills || [def.skill]).map((skill) => skill.name).join(' · ');
       info.appendChild(this.node('div', 'i-desc', `技能：${skillText}`));
+      // 好感度：并肩杀敌提升，满百方可结为道侣
+      const affection = this.game.affectionOf(id);
+      const affLabel = this.game.affectionLabel(affection);
+      const affText = bond ? '情缘已定 · 相守百年' : `好感 ${affection}/100 · ${affLabel}${affection >= 100 ? ' · 可结为道侣' : ''}`;
+      info.appendChild(this.node('div', 'i-desc', affText));
+      const affBar = this.node('div', 'bond-aff-bar');
+      const affFill = this.node('div', 'bond-aff-fill');
+      affFill.style.width = `${affection}%`;
+      affBar.appendChild(affFill);
+      info.appendChild(affBar);
+      if (bond) {
+        const bondDef = def.bond;
+        if (bondDef?.perkName) {
+          info.appendChild(this.node('div', 'i-desc bond-perk', `${bondDef.perkName}：${bondDef.perkDesc || ''}${s.party.active.includes(id) ? '' : '（休息中不生效）'}`));
+        }
+      }
       card.appendChild(info);
       const actions = this.node('div', 'party-actions');
       const toggle = this.node('button', 'chip');
@@ -723,17 +741,39 @@ export class UI {
         this.refreshPanel();
       });
       actions.appendChild(toggle);
-      // 道侣结缘：剑魄已斩、情谊已深
-      if (id === 'su_qingyue' && s.stage >= 16 && !bond) {
-        const bondBtn = this.node('button', 'chip');
-        bondBtn.textContent = '结为道侣';
-        bondBtn.addEventListener('click', () => {
-          this.game.addFlag('bond_su_qingyue');
-          this.game.notify('你与苏清月结为道侣。此后同行，她的疗伤之效更胜从前。', 'quest');
-          this.game.save();
-          this.refreshPanel();
-        });
-        actions.appendChild(bondBtn);
+      // 道侣结缘：好感满百且与主角异性方可结缘（男女异性之间才能结为道侣）
+      if (!bond) {
+        const heroGender = HEROES[s.hero]?.gender || '男';
+        const sameGender = !def.gender || def.gender === heroGender;
+        if (!sameGender) {
+          const bondBtn = this.node('button', 'chip');
+          if (affection >= 100) {
+            bondBtn.textContent = '结为道侣';
+            bondBtn.classList.add('primary');
+            bondBtn.addEventListener('click', () => {
+              this.confirm(
+                `与 ${def.name} 结为道侣？\n\n结缘后你们将获得专属的道侣加成（${def.bond?.perkName || '同心协力'}）。\n道侣数量不限，每人一世只能缔结一次。`,
+                () => {
+                  playBondCeremony(this.game, id, () => {
+                    this.game.addFlag(`bond_${id}`);
+                    this.game.notify(`你与${def.name}结为道侣。${def.bond?.perkName ? `此后同行，${def.bond.perkName}生效。` : '此后同行，心意相通。'}`, 'quest');
+                    this.game.save();
+                    this.refreshPanel();
+                  });
+                  this.refreshPanel();
+                },
+              );
+            });
+          } else {
+            bondBtn.textContent = '结为道侣';
+            bondBtn.disabled = true;
+            bondBtn.title = '好感度满 100 后方可结为道侣。与她并肩杀敌、同行历练可增进情谊。';
+          }
+          actions.appendChild(bondBtn);
+        } else {
+          // 同性之间道缘不合，不显示结缘按钮
+          info.appendChild(this.node('div', 'i-desc', '道缘不合，不可结为道侣。'));
+        }
       }
       // 同心锁：须与道侣缔结（一生一次，解缘即失效）
       if (!s.tongxin && bond && this.game.itemCount('tongxin_lock') > 0) {
@@ -1087,8 +1127,7 @@ export class UI {
       const armorNote = armorName
         ? ` · 套装部件「${armorName}」${quest.reward.armorSubstituted ? '（已按当前境界替换）' : ''}`
         : quest.reward.originalArmor ? ' · 原定护具当前境界无可替代部位，不予发放' : '';
-      const expRewardText = this.game.expGate?.(state) ? `阅历 ${quest.reward.exp}（待渡，实际入账 0）` : `阅历 ${quest.reward.exp}`;
-      card.appendChild(this.node('div', 'teleport-status', `奖励：${expRewardText} · 灵石 ${quest.reward.lingshi}${items ? ` · ${items}` : ''}${armorNote}`));
+      card.appendChild(this.node('div', 'teleport-status', `奖励：灵石 ${quest.reward.lingshi}${items ? ` · ${items}` : ''}${armorNote}`));
       const button = this.node(
         'button',
         quest.complete || (!quest.active && !quest.claimed) ? 'primary-btn' : 'ghost-btn',
@@ -1635,7 +1674,6 @@ export class UI {
   // ---------------- 移动端 ----------------
   tickMobileVisibility() {
     const show =
-      (this.touch || window.innerWidth < 820) &&
       this.game.running &&
       !this.game.dialogue?.isOpen &&
       !this.game.combat?.isOpen &&
@@ -1643,6 +1681,11 @@ export class UI {
       !this.confirmVisible &&
       !this.game.transitioning;
     this.el.mobile.classList.toggle('hidden', !show);
+    // 电脑端（非触屏且窗口足够宽）只显示 J/E 两键，隐藏方向键
+    document.body.classList.toggle(
+      'desktop-hud',
+      Boolean(show) && !this.touch && window.innerWidth >= 820,
+    );
   }
 
   // ---------------- 标题 ----------------

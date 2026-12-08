@@ -28,7 +28,30 @@ import { getMap, drawDecoration } from './maps.js';
 import { getCharacterSprite, getMonsterSprite } from './sprites.js';
 import { getMainlineTask, MAP_UNLOCK_STAGES, FINAL_MAINLINE_ID, MAINLINE } from './mainline.js';
 import { Progression, defaultProgression, normalizeProgression, MIJI_LIST, MIJI_OF, HIDDEN_TASK_IDS, ARMORS, WEAPONS, weaponKind, weaponUsableByHero, heroAttackType, heroWeaponsOfTier } from './progression.js';
+
+// 击杀修为只由敌人自身决定（自身档位、精英/首领身份、难度倍率），与玩家境界无关。
+// 主线剧情敌人的积分按此系数重定标：地狱难度只做主线（含渡劫）通关约到准帝五重
+// （系数按实测跑图校准：实际推主线时部分任务成员未被击杀即推进，需高于理论值），
+// 之后的提升需要去做支线、悬赏、首领战与刷怪等其他内容。
+const MAINLINE_EXP_SCALE = 0.75;
+// 野怪修为按敌人自身档位分层：低档野怪保持全额，合体境起大幅衰减，
+// 大帝段首领保留高收益，作为终局刷怪的主要修为来源。
+const WILD_EXP_BANDS = [
+  { min: 81, trash: 0.008, elite: 0.03, boss: 0.5 },
+  { min: 72, trash: 0.015, elite: 0.04, boss: 0.15 },
+  { min: 63, trash: 0.03, elite: 0.06, boss: 0.15 },
+  { min: 54, trash: 0.08, elite: 0.12, boss: 0.2 },
+];
+
+function wildExpScale(level, def) {
+  const band = WILD_EXP_BANDS.find((entry) => level >= entry.min);
+  if (!band) return 1;
+  if (def?.boss) return band.boss;
+  if (def?.elite) return band.elite;
+  return band.trash;
+}
 import { HEROES, DEFAULT_HERO } from './heroes.js';
+import { playRealmCeremony, REALM_CEREMONY_TARGETS, REALM_CEREMONY_HOSTS } from './realm_ceremony.js';
 
 const SAVE_KEY = 'taixu.save.v1';
 const SAVE_SLOTS = 5;
@@ -167,8 +190,11 @@ export class Game {
     this.saveTimer = 0;
     this.lastTime = 0;
     this.phase = 'day';
-    this.pendingEnding = false;
+    this.pendingQuestComplete = null;
     this.gameClearedShown = false;
+    this.realmCinema = null;
+    this.realmCinemaOpening = false;
+    this.realmCeremonyTimer = null;
     this.activeEnemy = null;
     this.activeMainlineId = null;
     this.dabiFieldPending = false;
@@ -309,7 +335,7 @@ export class Game {
         beastHuntKills: 0,
         beastKingSlain: 0,
       },
-      party: { members: [], active: [], levels: {}, exp: {} },
+      party: { members: [], active: [], levels: {}, exp: {}, affection: {} },
       bounty: { active: {}, claimed: [], regionalTiers: {} },
       minutes: 8 * 60 + 30,
       day: 1,
@@ -364,6 +390,13 @@ export class Game {
       if (!Number.isInteger(party.levels[id])) party.levels[id] = clamp(Number(state.realm) || 0, 0, REALMS.length - 1);
       party.levels[id] = clamp(party.levels[id], 0, REALMS.length - 1);
       if (!Number.isFinite(party.exp[id])) party.exp[id] = 0;
+    }
+    // 道侣好感度：0~100，旧档缺失时按 0 起步；已结缘的同伴直接记为满好感
+    party.affection = party.affection && typeof party.affection === 'object' ? { ...party.affection } : {};
+    for (const id of party.members) {
+      if (!Number.isFinite(party.affection[id])) party.affection[id] = 0;
+      party.affection[id] = clamp(Math.round(party.affection[id]), 0, 100);
+      if (Array.isArray(state.flags) && state.flags.includes(`bond_${id}`)) party.affection[id] = 100;
     }
     state.party = party;
     // 任务堂悬赏：接取进度与已领奖励
@@ -545,12 +578,14 @@ export class Game {
 
   maxHpOf(state = this.state) {
     const mult = this.heroStatsOf(state).hp;
-    return Math.round((REALMS[state.realm].hp + (this.progression.stats(state).hp || 0)) * mult * this.daojiMult(state));
+    const bondHp = 1 + (state === this.state ? this.bondPerks().playerHp : 0);
+    return Math.round((REALMS[state.realm].hp + (this.progression.stats(state).hp || 0)) * mult * this.daojiMult(state) * bondHp);
   }
 
   maxQiOf(state = this.state) {
     const mult = this.heroStatsOf(state).qi;
-    return Math.round((REALMS[state.realm].qi + (this.progression.stats(state).qi || 0)) * mult * this.daojiMult(state));
+    const bondQi = 1 + (state === this.state ? this.bondPerks().playerQi : 0);
+    return Math.round((REALMS[state.realm].qi + (this.progression.stats(state).qi || 0)) * mult * this.daojiMult(state) * bondQi);
   }
 
   get maxHp() {
@@ -656,11 +691,13 @@ export class Game {
     const attackType = heroAttackType(this.state.hero);
     // 魔法道途以灵力上限增幅术法；物理道途保持原有攻击公式。
     const spellBonus = attackType === 'magic' ? this.maxQiOf(this.state) * 0.08 : 0;
-    return Math.round((base * this.heroStatsOf().atk + (this.progression.stats().atk || 0) + spellBonus) * this.daojiMult());
+    const bondAtk = 1 + this.bondPerks().playerAtk;
+    return Math.round((base * this.heroStatsOf().atk + (this.progression.stats().atk || 0) + spellBonus) * this.daojiMult() * bondAtk);
   }
 
   get def() {
-    return Math.round((REALMS[this.state.realm].def + (this.progression.stats().def || 0)) * this.heroStatsOf().def * this.daojiMult());
+    const bondDef = 1 + this.bondPerks().playerDef;
+    return Math.round((REALMS[this.state.realm].def + (this.progression.stats().def || 0)) * this.heroStatsOf().def * this.daojiMult() * bondDef);
   }
 
   // 英雄被动与吸血统一规则：两种战斗模式共用。
@@ -672,8 +709,8 @@ export class Game {
       passiveChance: attackType === 'physical' ? 0.25 : 0,
       passivePower: 1.2,
       lifesteal: attackType === 'physical'
-        ? 0.08 + (this.progression?.stats?.().lifesteal || 0)
-        : 0.1,
+        ? 0.08 + (this.progression?.stats?.().lifesteal || 0) + (this.bondPerks?.().playerLifesteal || 0)
+        : 0.1 + (this.bondPerks?.().playerLifesteal || 0),
       lifestealLabel: attackType === 'physical' ? '普攻/追击吸血' : '普攻/攻击功法吸血',
     };
   }
@@ -716,6 +753,25 @@ export class Game {
 
   get realmName() {
     return REALMS[this.state.realm]?.name || '凡人';
+  }
+
+  // 宗门职衔按入门进度与境界实时推导，旧存档无需迁移：
+  // 拜入山门后炼气为外门弟子，此后随大境界晋升，直至大帝成为老祖。
+  get sectPosition() {
+    const s = this.state;
+    if (!s) return '';
+    if (s.stage < 5) return '尚未入门';
+    const realm = s.realm;
+    if (realm >= 81) return '老祖';
+    if (realm >= 72) return '太上长老';
+    if (realm >= 63) return '大长老';
+    if (realm >= 54) return '执法长老';
+    if (realm >= 45) return '内门长老';
+    if (realm >= 36) return '外门长老';
+    if (realm >= 27) return '真传弟子';
+    if (realm >= 18) return '精英弟子';
+    if (realm >= 9) return '内门弟子';
+    return '外门弟子';
   }
 
   hasSave() {
@@ -762,14 +818,26 @@ export class Game {
     this.activeFormationUids = null;
     this.activeFormationBonuses = { hp: 0, qi: 0 };
     this.running = !this.state.gameCleared;
+    this.stopRealmCinema();
+    if (this.realmCeremonyTimer) clearTimeout(this.realmCeremonyTimer);
+    this.realmCeremonyTimer = null;
+    this.realmCinemaOpening = false;
+    this.pendingRealmCeremony = null;
     this.pauseFlags.clear();
     this.phase = isNight(this.state.minutes) ? 'night' : isDusk(this.state.minutes) ? 'dusk' : 'day';
     this.loadScene(this.state.scene || 'village', { x: this.state.x, y: this.state.y }, true);
-    const pendingCeremony = [45, 36, 27].find((target) => (
+    const pendingCeremony = [...REALM_CEREMONY_TARGETS].reverse().find((target) => (
       this.state.flags.includes(`realm_ceremony_pending_${target}`)
       && !this.state.flags.includes(`realm_ceremony_${target}`)
     ));
-    if (pendingCeremony) setTimeout(() => this.startRealmCeremony(pendingCeremony), 500);
+    if (pendingCeremony) {
+      this.realmCeremonyTimer = setTimeout(() => {
+        this.realmCeremonyTimer = null;
+        if (!this.state || this.state.gameCleared) return;
+        this.pendingRealmCeremony = pendingCeremony;
+        this.startRealmCeremony(pendingCeremony);
+      }, 500);
+    }
     this.ui.showGame();
     if (this.state.gameCleared) {
       this.showGameCleared();
@@ -786,8 +854,12 @@ export class Game {
   // ---------------- 场景 ----------------
   loadScene(sceneId, spawn, initial = false) {
     const target = MAP_LABELS[sceneId] ? sceneId : 'village';
+    // 场景重建会丢弃演出 NPC；若在过场中读档/传送，先移除 DOM 并解除暂停。
+    if (this.realmCinema) this.stopRealmCinema();
     // 未结束的大比挑战不跨场景保留；本场不计胜负，回来后可从当前场次重新开始
     this.abandonDabiField();
+    // 未结束的沈墨切磋同样不跨场景保留，避免残留 activeEnemy 影响后续战败判定
+    if (this.activeEnemy?.type === 'shenmo') this.dismissFreeSpar(this.activeEnemy);
     // 场景切换时强制清场：避免战斗/对话状态跨场景残留
     if (this.combat?.isOpen) {
       this.combat.open = false;
@@ -1243,7 +1315,7 @@ export class Game {
     const respawnAt = s.counters?.bossRespawnAt || {};
     for (const [type, spawn] of Object.entries(BOSS_SPAWNS)) {
       if (spawn.scene !== s.scene) continue;
-      if (!s.testMode && Number(respawnAt[type]) > Date.now()) continue;
+      if (Number(respawnAt[type]) > Date.now()) continue;
       if (this.monsters.some((m) => m.type === type && m.alive)) continue;
       const def = MONSTERS[type];
       if (!def) continue;
@@ -1364,7 +1436,10 @@ export class Game {
     const hpFactor = cur.hp / base.hp;
     const atkFactor = cur.atk / base.atk;
     const bond = this.state.flags.includes(`bond_${id}`);
-    const bondBonus = bond ? 1.15 : 1;
+    const bondDef = bond ? def.bond || {} : {};
+    const hpBonus = bond ? (bondDef.selfHp || 1.15) : 1;
+    const atkBonus = bond ? (bondDef.selfAtk || 1.15) : 1;
+    const qiBonus = bond ? (bondDef.selfQi || 1.15) : 1;
     const allSkills = Array.isArray(def.skills) && def.skills.length ? def.skills : [def.skill];
     const unlocked = allSkills.filter((entry) => level >= (entry.realm || 0));
     const skills = unlocked.length ? unlocked : [allSkills[0]];
@@ -1374,11 +1449,13 @@ export class Game {
       sprite: def.sprite,
       role: def.role,
       level,
-      maxHp: Math.round(def.hp * hpFactor * bondBonus),
-      atk: Math.round(def.atk * atkFactor * bondBonus),
+      maxHp: Math.round(def.hp * hpFactor * hpBonus),
+      atk: Math.round(def.atk * atkFactor * atkBonus),
       def: Math.round(def.def * atkFactor),
-      maxQi: Math.max(40, Math.round(cur.qi * 0.6)),
-      healRatio: bond ? 0.2 : 0.16,
+      maxQi: Math.max(40, Math.round(cur.qi * 0.6 * qiBonus)),
+      healRatio: bond ? (bondDef.healRatio || 0.2) : 0.16,
+      healBoost: bond ? (bondDef.healBoost || 1) : 1,
+      supportBoost: bond ? (bondDef.supportBoost || 1) : 1,
       skill: skills[0],
       skills,
       bond,
@@ -1411,6 +1488,83 @@ export class Game {
       this.ui?.updateHUD(this);
     }
     return amount;
+  }
+
+  // ---------------- 道侣好感度 ----------------
+  // 好感度 0~100：与上阵同伴并肩杀敌提升；满百方可结为道侣，道侣数量不限。
+  static AFFECTION_LABELS = [
+    [0, '陌路'],
+    [15, '相识'],
+    [35, '投缘'],
+    [55, '情笃'],
+    [75, '心许'],
+    [95, '倾心'],
+  ];
+
+  affectionOf(id) {
+    const value = this.state?.party?.affection?.[id];
+    return clamp(Number.isFinite(value) ? Math.round(value) : 0, 0, 100);
+  }
+
+  affectionLabel(value) {
+    const n = clamp(Math.round(value), 0, 100);
+    let label = '陌路';
+    for (const [min, name] of Game.AFFECTION_LABELS) {
+      if (n >= min) label = name;
+    }
+    return label;
+  }
+
+  addAffection(id, amount) {
+    if (!COMPANIONS[id] || !this.state || !amount) return this.affectionOf(id);
+    const party = this.state.party;
+    party.affection = party.affection || {};
+    const before = this.affectionOf(id);
+    const after = clamp(before + Math.round(amount), 0, 100);
+    if (after === before) return after;
+    party.affection[id] = after;
+    // 好感度静默增长：不再弹提示，玩家可在队伍面板查看
+    return after;
+  }
+
+  // 是否已结为道侣（一人一缘，可多人结缘，数量不限）
+  hasBond(id) {
+    return Boolean(this.state?.flags?.includes(`bond_${id}`));
+  }
+
+  // 道侣加成（仅对「上阵且已结缘」的同伴生效，多种加成可叠加）：
+  // playerAtk/playerQi/playerHp/playerCrit 为玩家侧增益；regenPct 为战斗中回血比例。
+  bondPerks() {
+    const perks = {
+      playerAtk: 0,
+      playerDef: 0,
+      playerQi: 0,
+      playerHp: 0,
+      playerCrit: 0,
+      playerLifesteal: 0,
+      regenPct: 0,
+      regenSource: null,
+      supportBoost: 1,
+    };
+    if (!this.state) return perks;
+    const active = this.state.party?.active || [];
+    for (const id of active) {
+      if (!this.hasBond(id)) continue;
+      const bond = COMPANIONS[id]?.bond;
+      if (!bond) continue;
+      perks.playerAtk += bond.playerAtk || 0;
+      perks.playerDef += bond.playerDef || 0;
+      perks.playerQi += bond.playerQi || 0;
+      perks.playerHp += bond.playerHp || 0;
+      perks.playerCrit += bond.playerCrit || 0;
+      perks.playerLifesteal += bond.playerLifesteal || 0;
+      perks.supportBoost = Math.max(perks.supportBoost, bond.supportBoost || 1);
+      if (bond.playerRegenPct && !perks.regenSource) {
+        perks.regenPct = bond.playerRegenPct;
+        perks.regenSource = id;
+      }
+    }
+    return perks;
   }
 
   companionFormationTarget(index) {
@@ -1727,6 +1881,7 @@ export class Game {
     for (const follower of this.followers) {
       follower.skillCd = Math.max(0, (follower.skillCd || 0) - dt);
       follower.healCd = Math.max(0, (follower.healCd || 0) - dt);
+      follower.atkCd = Math.max(0, (follower.atkCd || 0) - dt);
       const stats = this.companionStats(follower.id);
       const skills = stats?.skills?.length ? stats.skills : (stats?.skill ? [stats.skill] : []);
       if (!skills.length) continue;
@@ -1765,20 +1920,52 @@ export class Game {
       }
       // 记录目标：同伴会主动脱离队形上前接敌，不需要玩家指挥
       follower.targetId = target ? target.id : null;
-      if (!target || follower.skillCd > 0) continue;
-      if (dist(follower.px, follower.py, target.px, target.py) > 72) continue;
-      // 施法消耗灵力，灵力不足只能等回复
-      const cost = Math.ceil(stats.maxQi * 0.22);
-      if (follower.qi < cost) continue;
-      const skill = offensive[(follower.skillIndex || 0) % offensive.length];
-      follower.skillIndex = ((follower.skillIndex || 0) + 1) % offensive.length;
-      const dx = target.px - follower.px;
-      const dy = target.py - follower.py;
-      follower.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
-      follower.qi -= cost;
-      this.companionFreeCast(follower, stats, target, skill);
-      follower.skillCd = Math.round((3 + (skill.power || 1) * 0.5) * 10) / 10;
+      if (!target) continue;
+      const reach = dist(follower.px, follower.py, target.px, target.py);
+      // 功法就绪且灵力足够时优先施放攻击功法
+      const castCost = Math.ceil(stats.maxQi * 0.22);
+      if (follower.skillCd <= 0 && reach <= 72 && follower.qi >= castCost) {
+        const skill = offensive[(follower.skillIndex || 0) % offensive.length];
+        follower.skillIndex = ((follower.skillIndex || 0) + 1) % offensive.length;
+        const dx = target.px - follower.px;
+        const dy = target.py - follower.py;
+        follower.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
+        follower.qi -= castCost;
+        this.companionFreeCast(follower, stats, target, skill);
+        follower.skillCd = Math.round((3 + (skill.power || 1) * 0.5) * 10) / 10;
+        continue;
+      }
+      // 功法间隙：主动基础攻击（近身挥剑、远程御气）
+      if (follower.atkCd > 0) continue;
+      const strikeRange = this.skillFxKind(stats.skill) === 'sword' ? 44 : 96;
+      if (reach > strikeRange) continue;
+      this.companionFreeStrike(follower, stats, target);
+      follower.atkCd = 1.1;
     }
+  }
+
+  // 同伴基础攻击：功法冷却间隙的普攻，伤害低于功法
+  companionFreeStrike(follower, stats, target) {
+    const melee = this.skillFxKind(stats.skill) === 'sword';
+    const dx = target.px - follower.px;
+    const dy = target.py - follower.py;
+    follower.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up';
+    if (melee) this.waveFx(follower.px, follower.py - 8, follower.dir, '#e6ecf5');
+    else this.boltFx(follower.px, follower.py - 12, target.px, target.py - 10, '#b9d9e8');
+    this.engageFreeCombat(target);
+    const defense = target.freeStats?.def || 0;
+    const crit = Math.random() < 0.1;
+    let damage = stats.atk - defense * 0.7;
+    damage = Math.max(1, Math.round(damage * randRange(0.9, 1.1)));
+    if (crit) damage = Math.round(damage * 1.5);
+    if (this.state.testMode) damage = target.mapHp;
+    target.mapHp -= damage;
+    this.burst(target.px, target.py - 12, crit ? '#ffd27a' : '#cfe0ef', crit ? 6 : 3);
+    this.textFx(target.px, target.py + 2, `-${damage}`, crit ? '#ffd27a' : '#e8f1fa');
+    this.audio?.[crit ? 'crit' : 'hit']?.();
+    if (target.mapHp > 0) return;
+    this.resolveFreeKills([target]);
+    this.notify(`${stats.name}击倒了${MONSTERS[target.type]?.name || '妖物'}。`, 'info');
   }
 
   companionFreeCast(follower, stats, target, castSkill = null) {
@@ -1900,7 +2087,7 @@ export class Game {
     const respawnAt = this.state.counters?.bossRespawnAt || {};
     for (const [type, spawn] of Object.entries(BOSS_SPAWNS)) {
       if (spawn.scene !== this.state.scene) continue;
-      if (!this.state.testMode && Number(respawnAt[type]) > now) continue;
+      if (Number(respawnAt[type]) > now) continue;
       if (this.monsters.some((monster) => monster.type === type && monster.alive)) continue;
       if (this.activeEnemy?.type === type) continue;
       const def = MONSTERS[type];
@@ -1936,6 +2123,11 @@ export class Game {
     this.refreshWorldBosses();
     // 大比进行中切换为回合制：撤掉未分胜负的地图对手，本场可重新挑战
     if (this.state.combatMode !== 'action' && this.dabiFieldPending) this.abandonDabiField();
+    // 沈墨自由切磋中切回回合制：撤掉地图上的沈墨，可重新对话进入回合切磋
+    if (this.state.combatMode !== 'action') {
+      const fieldSpar = (this.monsters || []).find((monster) => monster.type === 'shenmo' && monster.id?.startsWith('spar_') && monster.alive);
+      if (fieldSpar) this.dismissFreeSpar(fieldSpar);
+    }
     this.freeAttackCd = Math.max(0, (this.freeAttackCd || 0) - dt);
     this.freePillCd = Math.max(0, (this.freePillCd || 0) - dt);
     for (let i = 0; i < this.freeSkillCd.length; i += 1) {
@@ -1951,6 +2143,11 @@ export class Game {
     for (const monster of this.monsters) {
       if (!monster.alive) continue;
       const d = dist(this.player.px, this.player.py, monster.px, monster.py);
+      // 沈墨切磋：血量降至约四分之一时主动收剑，按获胜结算，避免把切磋打成死斗
+      if (monster.type === 'shenmo' && monster.id?.startsWith('spar_') && monster.mapMaxHp > 0 && monster.mapHp <= monster.mapMaxHp * 0.25) {
+        this.finishFreeSpar(monster);
+        return;
+      }
       // 世界首领：不需要做任务也会一直守在巢穴。首次靠近（比追击圈更远）弹出登场对白；
       // 之后与普通敌人一样主动追击玩家并进入战斗。
       if (monster.worldBoss && !this.state.counters?.bossMet?.[monster.type]) {
@@ -2223,6 +2420,7 @@ export class Game {
     this.keys.clear();
     this.autoActionCd = 0;
     this.autoBreakCd = 0;
+    this.autoTribulationCd = 0;
     this.autoChaseStuck = 0;
     this.autoPath = null;
     this.autoPathKey = '';
@@ -2246,6 +2444,8 @@ export class Game {
   updateAutoPlay(dt) {
     const state = this.state;
     if (!state || !state.autoPlay || state.gameCleared) return;
+    // 庆贺过场使用自己的分镜时间轴，不能把背后残留的旧对话自动点掉
+    if (this.realmCinema) return;
     // 托管时自动点选对话选项，主线 M1~M24 的剧情对话也能自动走完
     if (this.dialogue?.isOpen) {
       this.autoAdvanceDialogue(dt);
@@ -2254,15 +2454,22 @@ export class Game {
     if (this.combat?.isOpen) return;
     if (this.ui?.panelOpen || this.ui?.confirmOpen) return;
     if (this.transitioning || this.paused) return;
-    // 跨图进度条：走完再切换场景，避免瞬间跳图
+    // 跨图进度条：走完再切换场景，避免瞬间跳图；赶路期间也能自动服药
     if (this.autoTravel) {
+      this.autoUseRestorePills(false);
       this.updateAutoTravel(dt);
       return;
     }
     this.autoActionCd = Math.max(0, (this.autoActionCd || 0) - dt);
     this.autoGearCd = Math.max(0, (this.autoGearCd || 0) - dt);
+    this.autoTribulationCd = Math.max(0, (this.autoTribulationCd || 0) - dt);
     // 读档回退或手动切回回合制时，托管内强制自由战斗
     if (state.combatMode !== 'action') state.combatMode = 'action';
+    // 大境界圆满：优先自动回渡劫台渡雷劫，避免卡在校验门槛后只刷怪不成长。
+    // 已在渡劫中时继续把雷劫化身作为最高优先级目标。
+    if (this.pendingTribulation || this.tribulationTarget() !== null) {
+      if (this.autoAdvanceTribulation(dt)) return;
+    }
     // 托管自动换装：定期穿上当前最优的兵器与护具
     if (this.autoGearCd <= 0) {
       this.autoGearCd = 15;
@@ -2287,6 +2494,70 @@ export class Game {
     }
     const task = getMainlineTask(state.stage);
     if (task) this.autoAdvanceMainline(task, dt);
+  }
+
+  // ---------------- 托管自动渡劫 ----------------
+  // 渡劫台位于太虚山门西北（5,23）。到达后直接引劫，不弹确认框。
+  autoAdvanceTribulation(dt) {
+    if (!this.state) return false;
+    // 渡劫已开启：无论身在何处（失败回城前的短暂帧），先处理雷劫化身
+    if (this.pendingTribulation) {
+      const target = (this.monsters || []).find((monster) => monster.alive && monster.tribulationRealm != null);
+      if (target) {
+        this.autoBattle(dt, target);
+        return true;
+      }
+      // 化身正在入场/结算，等待即可，不要重复开始渡劫
+      return true;
+    }
+    const targetRealm = this.tribulationTarget();
+    if (targetRealm === null) return false;
+    // 回城/赶路途中若有贴身敌人，允许先自保；避免被野怪打死在半路
+    const threat = this.autoPlayTarget();
+    if (threat && this.state.scene !== 'sect') {
+      const d = dist(threat.px, threat.py, this.player.px, this.player.py);
+      if (d <= 42) {
+        this.autoBattle(dt, threat);
+        return true;
+      }
+    }
+    // 赶往渡劫台和打坐前也会吃药，避免提前返回漏掉补给
+    this.autoUseRestorePills(false);
+    // 渡劫失败会重伤回城且不会自动回血；状态不佳时先在宗门蒲团调息，避免反复送死
+    const needRest = this.state.hp < this.maxHp * 0.85 || this.state.qi < this.maxQi * 0.7;
+    if (needRest) {
+      const cushion = this.map?.cushion || { x: 12, y: 27 };
+      if (this.state.scene !== 'sect') {
+        this.autoTravelTo('sect', cushion.x, cushion.y);
+        return true;
+      }
+      const cushionPx = cushion.x * TILE + 8;
+      const cushionPy = cushion.y * TILE + SPAWN_OFFSET_Y;
+      if (dist(this.player.px, this.player.py, cushionPx, cushionPy) > 26) {
+        this.autoWalkTo(cushionPx, cushionPy, dt);
+      } else if (this.meditateCooldown <= 0) {
+        this.meditate();
+      }
+      return true;
+    }
+    if (this.state.scene !== 'sect') {
+      // autoTravelTo 的落点使用地图格坐标，不是像素坐标
+      this.autoTravelTo('sect', 7.5, 26.5);
+      return true;
+    }
+    // 沿药圃西侧石径走到渡劫台旁；石台装饰在 (5,23)，角色站在 (7,25) 附近即可交互
+    const altarPx = 7.5 * TILE;
+    const altarPy = 25.5 * TILE + SPAWN_OFFSET_Y;
+    const dAltar = dist(this.player.px, this.player.py, altarPx, altarPy);
+    if (dAltar > 30) {
+      this.autoWalkTo(altarPx, altarPy, dt);
+      return true;
+    }
+    if (this.autoTribulationCd > 0) return true;
+    this.autoTribulationCd = 2;
+    const started = this.startTribulation(targetRealm);
+    if (started) this.notify('托管：已在渡劫台引动雷劫。', 'quest');
+    return true;
   }
 
   // 索敌：主线任务敌人/守关敌军/早期任务怪优先且不限距离，野外怪物只在近处交火
@@ -3173,7 +3444,6 @@ export class Game {
     this.herbs = this.herbs.filter((item) => item !== herb);
     this.addItem('lingcao', 1);
     this.state.counters.lingcaoCollected += 1;
-    this.addExp(2, true);
     this.notify('采集 凝露灵草 ×1', 'item');
     this.burst(herb.px, herb.py - 8, '#8fd68a', 10);
     this.audio.pickup();
@@ -3199,21 +3469,12 @@ export class Game {
 
   meditate() {
     if (this.meditateCooldown > 0) return;
-    const lowRealm = (this.state.realm || 0) < 9;
     this.ui.confirm(
-      lowRealm
-        ? '在此打坐两个时辰？\n\n时间会推进，恢复气血与灵力，并增长少许修为。'
-        : '在此打坐两个时辰？\n\n时间会推进，恢复气血与灵力。\n（筑基期以上打坐不再增长修为，历练方能精进）',
+      '在此打坐两个时辰？\n\n时间会推进，恢复气血与灵力。',
       () => {
         this.meditateCooldown = 1;
         this.advanceTime(120);
-        // 只有炼气期可通过打坐获得修为；筑基起打坐只恢复气血灵力
-        if (lowRealm) {
-          const gained = this.addExp(3);
-          this.notify(gained > 0 ? `打坐完毕，修为 +${gained}` : '打坐完毕，修为已至瓶颈，请先突破或渡劫', 'level');
-        } else {
-          this.notify('打坐完毕，气血灵力已恢复', 'item');
-        }
+        this.notify('打坐完毕，气血灵力已恢复', 'item');
         this.heal(Math.round(this.maxHp * 0.3), Math.round(this.maxQi * 0.3));
         this.audio.heal();
         this.burst(this.player.px, this.player.py - 12, '#8fc8e8', 18);
@@ -3261,19 +3522,17 @@ export class Game {
       return true;
     }
     const opponents = task.members.map((type) => MONSTERS[type]?.name).filter(Boolean);
-    const encounter = opponents.length
-      ? `\n\n拦路者：${opponents.join('、')}${task.boss ? '（含首领）' : ''}。可点击敌人卡片切换目标，击败全部对手才能通过。`
-      : '\n\n此处无需战斗。';
-    this.ui.confirm(`${task.summary}${encounter}\n\n要推进「${task.title}」吗？`, () => {
-      if (this.state.stage !== task.id + 1) return;
-      if (task.members.length) this.startMainlineEncounter(task);
-      else {
-        this.completeMainline(task.id);
-        this.lastCompletedMainlineId = null;
-        // 托管时不弹结算面板，避免暂停卡住自动流程
-        if (!this.state.autoPlay) this.showMainlineCompletion(task);
+    // 主线交互不再弹确认框：战斗类直接放敌开打，探索类直接完成结算（均为轻提示）
+    if (task.members.length) {
+      if (opponents.length) {
+        this.notify(`「${task.title}」：${opponents.join('、')}${task.boss ? '（含首领）' : ''}拦路，靠近与之交战。`, 'quest');
       }
-    });
+      this.startMainlineEncounter(task);
+    } else {
+      this.completeMainline(task.id);
+      this.lastCompletedMainlineId = null;
+      this.showMainlineCompletion(task);
+    }
     return true;
   }
 
@@ -3469,7 +3728,7 @@ export class Game {
       const task = MAINLINE[25];
       this.completeMainline(25);
       this.lastCompletedMainlineId = null;
-      if (!this.state.autoPlay) this.showMainlineCompletion(task);
+      this.showMainlineCompletion(task);
       return;
     }
     s.counters.m25Wave = wave + 1;
@@ -3658,9 +3917,9 @@ export class Game {
         ? `\n\n下一目标：前往${nextTask.sceneName}·${nextTask.location}，完成「${nextTask.title}」。`
         : '';
       setTimeout(() => {
-        this.ui?.showNote(
-          '血色南门 · 已守住',
-          `赤月沉入界河。南门砖上封着的百年残魂一一显形，朝你抱拳，随后散作满城灯火。\n跛脚阿翁跪坐门下，把酒洒在地上："百年了，南门头一回没破。"\n\n奖励：修为 +3200、灵石 +1450、大还丹 ×2${nextText}`,
+        this.notify(
+          `血色南门·已守住：赤月沉入界河，百年残魂朝你抱拳后散作灯火。奖励：修为 +3200、灵石 +1450、大还丹 ×2${nextText}`,
+          'quest',
         );
       }, 260);
       this.audio?.levelup?.();
@@ -3750,7 +4009,6 @@ export class Game {
     this.addFlag(task.flag);
     if (task.item) this.addItem(task.item, 1);
     if (task.skill && this.learnSkill(task.skill)) this.notify(`习得 ${SKILLS[task.skill].name}`, 'level');
-    // 纯修为驱动：任务不提供修为，修为只能通过战斗（刷怪、首领战、悬赏）积累
     this.addLingshi(task.lingshi);
     const bonus = this.mainlineBonus(task);
     if (bonus.gemId) this.addItem(bonus.gemId, bonus.gemCount);
@@ -3797,9 +4055,10 @@ export class Game {
       bonus.armorId ? `护具「${ARMORS[bonus.armorId]?.name || bonus.armorId}」×1` : '',
     ].filter(Boolean).join(' · ');
     const nextText = next
-      ? `\n\n下一目标：前往${next.sceneName}·${next.location}，完成「${next.title}」。`
-      : '\n\n恭喜你已通关。';
-    this.ui.showNote(`${task.tag}·${task.title}`, `${task.summary}\n\n完成奖励：${reward}。${nextText}`);
+      ? ` 下一目标：前往${next.sceneName}·${next.location}，完成「${next.title}」。`
+      : ' 恭喜你已通关。';
+    // 任务完成只走轻提示，不再弹确认面板打断节奏
+    this.notify(`${task.tag}·${task.title} 完成！奖励：${reward}。${nextText}`, 'quest');
   }
 
   // 剧情交互物的副作用；返回 undefined 时回退到普通文本展示
@@ -4047,6 +4306,13 @@ export class Game {
 
   gainExp(amount, silent = false) {
     return this.addExp(amount, silent);
+  }
+
+  // 任务奖励不再提供修为：主线、悬赏、支线与剧情奖励只发灵石/物品/功法，
+  // 修为只能通过战斗（刷怪、首领战）与打坐等途径积累。保留此入口以兼容
+  // 既有剧情脚本的调用，一律不增长修为。
+  addQuestExp() {
+    return 0;
   }
 
   addItem(id, count = 1) {
@@ -4470,57 +4736,133 @@ export class Game {
     this.ui?.updateHUD?.(this);
     this.ui?.updateQuestTracker?.(this);
     this.save();
-    if ([27, 36, 45].includes(target)) {
+    if (REALM_CEREMONY_TARGETS.includes(target)) {
       this.pendingRealmCeremony = target;
       this.addFlag(`realm_ceremony_pending_${target}`);
       this.save();
-      setTimeout(() => this.startRealmCeremony(target), 420);
+      if (this.realmCeremonyTimer) clearTimeout(this.realmCeremonyTimer);
+      this.realmCeremonyTimer = setTimeout(() => {
+        this.realmCeremonyTimer = null;
+        if (this.pendingRealmCeremony === target) this.startRealmCeremony(target);
+      }, 420);
     }
     return true;
   }
 
-  // 元婴/化神/炼虚雷劫后的宗门祝贺。演出 NPC 仅存在于当前场景，不写入存档。
+  // 金丹九重之后的大境界渡劫成功，均回宗门庆贺。演出 NPC 仅存在于当前场景，不写入存档。
   startRealmCeremony(target = this.pendingRealmCeremony) {
-    if (![27, 36, 45].includes(target) || !this.state) return false;
+    if (!REALM_CEREMONY_TARGETS.includes(target) || !this.state) return false;
     if (this.state.flags.includes(`realm_ceremony_${target}`)) {
       this.pendingRealmCeremony = null;
       return false;
     }
     this.pendingRealmCeremony = target;
     if (this.combat?.isOpen) {
-      setTimeout(() => this.startRealmCeremony(target), 350);
+      if (this.realmCeremonyTimer) clearTimeout(this.realmCeremonyTimer);
+      this.realmCeremonyTimer = setTimeout(() => {
+        this.realmCeremonyTimer = null;
+        if (this.pendingRealmCeremony === target) this.startRealmCeremony(target);
+      }, 350);
       return true;
     }
+    if (this.realmCinema || this.realmCinemaOpening) return true;
+    this.realmCinemaOpening = true;
+    this.keys.clear();
+    this.autoTravel = null;
+    this.ui?.hideTravel?.();
+    this.autoPath = null;
+    this.autoPathKey = '';
+    if (this.dialogue?.isOpen) this.dialogue.close();
     if (this.state.scene !== 'sect') {
       this.loadScene('sect', { x: 35.5, y: 17.5 });
     }
+    // 渡劫台在西北隅；庆典统一到演武场北侧，避免嘉宾从地图外穿过建筑入场。
+    this.player.px = 35.5 * TILE + TILE / 2;
+    this.player.py = 18.5 * TILE + SPAWN_OFFSET_Y;
+    this.player.dir = 'down';
+    this.player.moving = false;
+    this.state.x = (this.player.px - TILE / 2) / TILE;
+    this.state.y = (this.player.py - SPAWN_OFFSET_Y) / TILE;
+    this.camera.x = clamp(this.player.px - 192, 0, Math.max(0, this.map.pixelW - 384));
+    this.camera.y = clamp(this.player.py - 98, 0, Math.max(0, this.map.pixelH - 216));
     this.spawnCeremonyGuests(target);
-    const npcId = target === 27 ? 'shen_mo' : target === 36 ? 'xuanji_laoren' : 'yun_wanqing';
-    const guest = this.npcs.find((npc) => npc.ceremony && npc.def.id === npcId);
-    this.dialogue?.openNpc(guest?.def || NPCS[npcId]);
+    this.pause('realmCinema');
+    let cinema = null;
+    cinema = playRealmCeremony(this, target, this.npcs.filter((npc) => npc.ceremony), () => {
+      if (cinema && this.realmCinema !== cinema) return;
+      this.realmCinema = null;
+      this.realmCinemaOpening = false;
+      this.resume('realmCinema');
+      const npcId = REALM_CEREMONY_HOSTS[target] || 'xuan_yang';
+      const guest = this.npcs.find((npc) => npc.ceremony && npc.def.id === npcId);
+      if (guest && this.state?.scene === 'sect' && !this.state.gameCleared) {
+        this.faceNpc(guest);
+        this.dialogue?.openNpc(guest.def || NPCS[npcId]);
+      }
+    });
+    this.realmCinema = cinema;
+    if (!cinema) {
+      this.realmCinemaOpening = false;
+      this.resume('realmCinema');
+    }
     return true;
   }
 
+  stopRealmCinema() {
+    const cinema = this.realmCinema;
+    this.realmCinema = null;
+    this.realmCinemaOpening = false;
+    cinema?.destroy?.();
+    this.resume('realmCinema');
+    const stage = document.getElementById('stage');
+    stage?.classList.remove('realm-cinema-active');
+  }
+
   spawnCeremonyGuests(target) {
-    const guests = target === 27
-      ? [
-          { id: 'shen_mo', x: 33, y: 15 }, { id: 'lin_wanqiu', x: 38, y: 15 },
-          { id: 'zhao_li', x: 29, y: 17 }, { id: 'qian_qi', x: 42, y: 17 },
-          { id: 'zhou_zhi', x: 31, y: 19 }, { id: 'lu_qingsong', x: 40, y: 19 },
-        ]
-      : target === 36
-        ? [
-            { id: 'xuanji_laoren', x: 33, y: 14, titleOverride: '太虚剑宗 · 太上长老' },
-            { id: 'dabi_elder', x: 38, y: 14, titleOverride: '太虚剑宗 · 外门长老' },
-            { id: 'shen_mo', x: 30, y: 17 }, { id: 'lin_wanqiu', x: 41, y: 17 },
-            { id: 'zhou_zhi', x: 34, y: 19 }, { id: 'lu_qingsong', x: 39, y: 19 },
-          ]
-        : [
-            { id: 'xuanji_laoren', x: 32, y: 14, titleOverride: '太虚剑宗 · 太上长老' },
-            { id: 'dabi_elder', x: 37, y: 14, titleOverride: '太虚剑宗 · 内门长老' },
-            { id: 'yun_wanqing', x: 41, y: 15 },
-            { id: 'shen_mo', x: 29, y: 17 }, { id: 'lin_wanqiu', x: 43, y: 17 },
-          ];
+    const GUEST_SETS = {
+      27: [
+        { id: 'shen_mo', x: 33, y: 15 }, { id: 'lin_wanqiu', x: 38, y: 15 },
+        { id: 'zhao_li', x: 29, y: 17 }, { id: 'qian_qi', x: 42, y: 17 },
+        { id: 'zhou_zhi', x: 31, y: 19 }, { id: 'lu_qingsong', x: 40, y: 19 },
+      ],
+      36: [
+        { id: 'xuanji_laoren', x: 33, y: 14, titleOverride: '太虚剑宗 · 太上长老' },
+        { id: 'dabi_elder', x: 38, y: 14, titleOverride: '太虚剑宗 · 外门长老' },
+        { id: 'shen_mo', x: 30, y: 17 }, { id: 'lin_wanqiu', x: 41, y: 17 },
+        { id: 'zhou_zhi', x: 34, y: 19 }, { id: 'lu_qingsong', x: 39, y: 19 },
+      ],
+      45: [
+        { id: 'xuanji_laoren', x: 32, y: 14, titleOverride: '太虚剑宗 · 太上长老' },
+        { id: 'dabi_elder', x: 37, y: 14, titleOverride: '太虚剑宗 · 内门长老' },
+        { id: 'yun_wanqing', x: 41, y: 15 },
+        { id: 'shen_mo', x: 29, y: 17 }, { id: 'lin_wanqiu', x: 43, y: 17 },
+      ],
+      54: [
+        { id: 'xuan_yang', x: 34, y: 14 },
+        { id: 'xuanji_laoren', x: 39, y: 14, titleOverride: '太虚剑宗 · 长老' },
+        { id: 'yun_wanqing', x: 42, y: 15 },
+        { id: 'shen_mo', x: 30, y: 17 }, { id: 'lin_wanqiu', x: 43, y: 17 },
+      ],
+      63: [
+        { id: 'xuan_yang', x: 34, y: 14 },
+        { id: 'xuanji_laoren', x: 39, y: 14, titleOverride: '太虚剑宗 · 长老' },
+        { id: 'dabi_elder', x: 42, y: 15, titleOverride: '太虚剑宗 · 内门长老' },
+        { id: 'shen_mo', x: 30, y: 17 }, { id: 'lin_wanqiu', x: 43, y: 17 },
+      ],
+      72: [
+        { id: 'xuan_yang', x: 34, y: 14 },
+        { id: 'xuanji_laoren', x: 39, y: 14, titleOverride: '太虚剑宗 · 长老' },
+        { id: 'yun_wanqing', x: 42, y: 15 },
+        { id: 'shen_mo', x: 30, y: 17 }, { id: 'lin_wanqiu', x: 43, y: 17 },
+      ],
+      81: [
+        { id: 'xuan_yang', x: 35, y: 14 },
+        { id: 'xuanji_laoren', x: 38, y: 14 },
+        { id: 'yun_wanqing', x: 41, y: 15 },
+        { id: 'shen_mo', x: 30, y: 17 }, { id: 'lin_wanqiu', x: 43, y: 17 },
+      ],
+    };
+    const guests = GUEST_SETS[target] || GUEST_SETS[81];
     const incoming = guests.map((guest, index) => {
       const base = NPCS[guest.id];
       const def = {
@@ -4537,11 +4879,15 @@ export class Game {
         dir: 'down', frame: 0, seed: index,
         ceremony: true,
         arriveT: 0,
-        startPx: px + (index % 2 === 0 ? -1 : 1) * TILE * (8 + index),
-        startPy: py - TILE * (5 + index % 3),
+        startPx: (index % 2 === 0 ? 24.5 : 46.5) * TILE + TILE / 2,
+        startPy: (19 + (index % 2)) * TILE + SPAWN_OFFSET_Y,
       };
     });
-    this.npcs = [...(this.npcs || []).filter((npc) => !npc.ceremony), ...incoming];
+    const guestIds = new Set(guests.map((guest) => guest.id));
+    this.npcs = [
+      ...(this.npcs || []).filter((npc) => !npc.ceremony && !guestIds.has(npc.def?.id)),
+      ...incoming,
+    ];
     this.ceremonyActive = true;
     this.burst(this.player.px, this.player.py - 16, '#e8cf9a', 34);
   }
@@ -4559,9 +4905,13 @@ export class Game {
   }
 
   finishRealmCeremony(target) {
-    if (![27, 36, 45].includes(target)) return;
+    if (!REALM_CEREMONY_TARGETS.includes(target)) return;
     if (target === 36) this.addFlag('sect_outer_elder');
     if (target === 45) this.addFlag('sect_inner_elder');
+    if (target === 54) this.addFlag('sect_law_elder');
+    if (target === 63) this.addFlag('sect_grand_elder');
+    if (target === 72) this.addFlag('sect_taishang_elder');
+    if (target === 81) this.addFlag('sect_patriarch');
     this.addFlag(`realm_ceremony_${target}`);
     this.state.flags = this.state.flags.filter((flag) => flag !== `realm_ceremony_pending_${target}`);
     this.pendingRealmCeremony = null;
@@ -4585,6 +4935,7 @@ export class Game {
   failTribulation() {
     if (!this.pendingTribulation) return;
     this.pendingTribulation = null;
+    this.activeEnemy = null;
     this.state.hp = Math.max(1, Math.round(this.maxHp * 0.35));
     this.state.qi = Math.round(this.maxQi * 0.5);
     this.notify('雷劫化身散去，你重伤倒下。修为未损，整顿后可回渡劫台再战。', 'error');
@@ -4683,7 +5034,7 @@ export class Game {
     this.burst(this.player.px, this.player.py - 14, '#e07060', 4);
     this.audio?.hit();
     this.ui?.updateHUD(this);
-    if (this.state.hp <= 0) this.freeCombatDefeat();
+    if (this.state.hp <= 0) this.freeCombatDefeat(monster);
   }
 
   // 自动普攻：只处理已经近身的敌人，不自动移动或追击；托管时由 autoBattle 统一决策。
@@ -4970,18 +5321,20 @@ export class Game {
       this.save();
     }
     if (reward?.boss) this.notify('强敌已退。', 'quest');
+    this.handleVictoryFollowups(kills);
     this.ui?.updateHUD(this);
     // 主线首领：自由战斗击杀后补上任务完成结算（避免残留到后续战斗）
     const completedId = this.lastCompletedMainlineId;
     this.lastCompletedMainlineId = null;
     if (completedId) {
       const completed = getMainlineTask(completedId);
-      if (completed && this.ui && !this.state.autoPlay) this.showMainlineCompletion(completed);
+      if (completed && this.ui) this.showMainlineCompletion(completed);
     }
   }
 
-  // 自由战斗阵亡：沿用回合制战败的惩罚与回城
-  freeCombatDefeat() {
+  // 自由战斗阵亡：沿用回合制战败的惩罚与回城；source 为本次击倒玩家的怪物，
+  // 只有确为沈墨切磋时才按切磋认输处理，避免残留 activeEnemy 误触发剧情。
+  freeCombatDefeat(source = null) {
     if (this.activeEnemy?.dabiMatch) {
       const match = this.activeEnemy;
       this.state.hp = Math.max(1, Math.round(this.maxHp * 0.35));
@@ -5005,17 +5358,53 @@ export class Game {
       this.failZaAssault('你力竭倒下，南门无人可守。');
       return;
     }
-    if (this.activeEnemy?.type === 'shenmo' && this.state.stage === 8) {
+    if (source?.type === 'shenmo' && source?.id?.startsWith('spar_') && this.state.stage === 8) {
+      this.activeEnemy = source;
       this.state.hp = Math.max(1, Math.round(this.maxHp * 0.5));
+      this.state.qi = Math.round(this.maxQi * 0.5);
+      this.addFlag('spar_guidance');
+      this.learnSkill('liuyun_jianfa');
+      this.setStage(9);
+      this.dismissFreeSpar(source);
+      this.notify('沈墨收剑，点出你方才的破绽。你领悟了流云剑法。', 'quest');
+      this.ui?.updateHUD?.(this);
+      this.save();
       return;
     }
     const lost = Math.floor(this.state.lingshi * 0.1);
     this.state.lingshi = Math.max(0, this.state.lingshi - lost);
     this.state.hp = Math.max(1, Math.round(this.maxHp * 0.5));
     this.state.qi = Math.round(this.maxQi * 0.5);
+    this.activeEnemy = null;
+    this.activeMainlineId = null;
     this.notify(`你被围殴倒下，在青云村醒来。遗失灵石 ${lost} 枚。`, 'error');
     this.loadScene('village', { x: 20, y: 12 });
     this.save();
+  }
+
+  // 自由战斗：为剧情/任务敌人寻找玩家附近可行走、不与其他怪物重叠的落点
+  findFreeCombatSpawnPoint(index = 0) {
+    const offsets = [
+      [26, 0], [-26, 0], [0, 24], [0, -24],
+      [26, 24], [-26, 24], [26, -24], [-26, -24],
+      [42, 0], [-42, 0], [0, 40], [0, -40],
+    ];
+    const ordered = offsets.map((_, i) => offsets[(i + index * 2) % offsets.length]);
+    const occupied = (x, y) => (this.monsters || []).some((monster) => (
+      monster.alive && Math.hypot(monster.px - x, monster.py - y) < 18
+    ));
+    for (const [dx, dy] of ordered) {
+      const x = this.player.px + dx;
+      const y = this.player.py + dy;
+      if (this.canMonsterStand(x, y) && !occupied(x, y)) return { x, y };
+    }
+    for (const [dx, dy] of ordered) {
+      const x = this.player.px + dx;
+      const y = this.player.py + dy;
+      if (this.canMonsterStand(x, y)) return { x, y };
+    }
+    // 玩家脚下必然可行走；极端地形下宁可重叠，也不要把任务怪放到墙里导致无法交战
+    return { x: this.player.px, y: this.player.py };
   }
 
   startCombat(monster) {
@@ -5027,29 +5416,44 @@ export class Game {
     const taskMonster = group.find((entry) => entry?.mainlineTask);
     if (taskMonster) this.activeMainlineId = taskMonster.mainlineTask;
     this.activeEnemy = monster;
-    // 托管时把剧情战斗（切磋、剑魄、早期任务等）转成地图即时战，交给托管自动处理
-    const fieldFight = this.state.autoPlay
-      && !group.some((entry) => entry?.m25wave !== undefined || entry?.zawave !== undefined || entry?.tribulationRealm != null || entry?.dabiMatch);
+    // 自由战斗（含托管）：所有战斗统一放到地图上即时结算，绝不弹回合面板。
+    // 守关波次、渡劫与宗门大比在自由模式下本就由各自的地图流程处理，这里只做统一兜底。
+    const fieldFight = this.state.combatMode === 'action' || this.state.autoPlay;
     if (fieldFight) {
+      const fieldGroup = [];
       let index = 0;
       for (const entry of group) {
         if (!entry) continue;
-        if (this.monsters.includes(entry)) continue;
-        const px = entry.px ?? this.player.px + 24 + (index % 3) * 16;
-        const py = entry.py ?? this.player.py - 10 + Math.floor(index / 3) * 16;
-        index += 1;
-        this.monsters.push({
-          ...entry,
-          kind: 'monster',
-          alive: true,
-          px,
-          py,
-          homeX: entry.homeX ?? px,
-          homeY: entry.homeY ?? py,
-          wander: entry.wander ?? 0,
-          seed: entry.seed ?? 1,
-        });
+        let mapMonster = entry;
+        if (!this.monsters.includes(entry)) {
+          const spot = this.findFreeCombatSpawnPoint(index);
+          index += 1;
+          mapMonster = {
+            ...entry,
+            kind: 'monster',
+            alive: true,
+            px: entry.px ?? spot.x,
+            py: entry.py ?? spot.y,
+            homeX: entry.homeX ?? entry.px ?? spot.x,
+            homeY: entry.homeY ?? entry.py ?? spot.y,
+            wander: entry.wander ?? 0,
+            seed: entry.seed ?? 1,
+          };
+          // 若调用方给了固定坐标但不可站立，改用玩家附近的可行走落点
+          if (!this.canMonsterStand(mapMonster.px, mapMonster.py)) {
+            mapMonster.px = spot.x;
+            mapMonster.py = spot.y;
+            mapMonster.homeX = mapMonster.px;
+            mapMonster.homeY = mapMonster.py;
+          }
+          this.monsters.push(mapMonster);
+        }
+        // 立即初始化实时血量，避免玩家在首帧 updateMonsters 之前挥剑读到空属性
+        this.engageFreeCombat(mapMonster);
+        fieldGroup.push(mapMonster);
       }
+      this.activeEnemy = Array.isArray(monster) ? fieldGroup : (fieldGroup[0] || null);
+      this.encounterCooldown = 0;
       this.ui?.updateHUD?.(this);
       return true;
     }
@@ -5059,6 +5463,15 @@ export class Game {
   }
 
   beginSpar() {
+    if (this.combat?.isOpen || this.transitioning) return false;
+    // 已有一场未结束的切磋时不重复生成沈墨，避免多个切磋目标同时结算
+    const existing = (this.monsters || []).find((monster) => monster.type === 'shenmo' && monster.id?.startsWith('spar_') && monster.alive);
+    if (existing && this.state.combatMode === 'action') {
+      this.activeEnemy = existing;
+      this.notify('沈墨持剑而立：「别急，先来接我这几招。」', 'quest');
+      return true;
+    }
+    if (existing) this.dismissFreeSpar(existing);
     // 切磋战：临时敌人，不进入场景怪物列表
     const spar = {
       kind: 'monster',
@@ -5071,8 +5484,54 @@ export class Game {
       wander: 0,
       alive: true,
       seed: 1,
+      quest: true,
     };
-    this.startCombat(spar);
+    if (this.state.combatMode === 'action') {
+      // 自由战斗：与宗门大比一致，直接在演武场生成沈墨，由玩家移动、普攻与技能结算
+      const stats = this.monsterCombatStats(spar);
+      if (!stats) return false;
+      const spots = [
+        [this.player.px + 24, this.player.py],
+        [this.player.px - 24, this.player.py],
+        [this.player.px, this.player.py + 22],
+        [this.player.px, this.player.py - 22],
+      ];
+      const spot = spots.find(([px, py]) => this.canMonsterStand(px, py));
+      if (!spot) {
+        this.notify('这里空间太窄，换一处再向沈墨讨教。', 'error');
+        return false;
+      }
+      [spar.px, spar.py] = spot;
+      spar.homeX = spar.px;
+      spar.homeY = spar.py;
+      spar.freeStats = stats;
+      spar.mapHp = stats.hp;
+      spar.mapMaxHp = stats.hp;
+      spar.atkTimer = 1.1;
+      this.monsters.push(spar);
+      this.activeEnemy = spar;
+      this.encounterCooldown = 0;
+      this.ui?.updateHUD?.(this);
+      this.notify('沈墨拔剑相邀：「来，近身过两招！」', 'quest');
+      return true;
+    }
+    return this.startCombat(spar);
+  }
+
+  // 自由战斗中的切磋收尾：沈墨在血量降至约四分之一时主动收剑，按获胜结算
+  finishFreeSpar(spar) {
+    if (!spar?.alive) return;
+    this.notify('沈墨纵身后撤，剑鞘一横：「到此为止！再打下去，你该得意了。」', 'quest');
+    spar.mapHp = 0;
+    this.resolveFreeKills([spar]);
+  }
+
+  // 移除自由战斗中的切磋对手（战败、离场等不发放击杀奖励的场景）
+  dismissFreeSpar(spar) {
+    if (!spar) return;
+    spar.alive = false;
+    this.monsters = (this.monsters || []).filter((monster) => monster !== spar);
+    if (this.activeEnemy === spar) this.activeEnemy = null;
   }
 
   // 宗门大比：报名、三场比试与领奖共用同一份存档进度，防止刷新或重复点击重赛/重领
@@ -5275,11 +5734,11 @@ export class Game {
 
   showM23Aftermath() {
     const memory = this.itemCount('pingan_jie') > 0
-      ? '你取出苏清月所赠的平安结。灯焰轻颤，隐约传来一声“阿月”。'
-      : '灯焰轻颤，隐约传来一声“阿月”。你将这个名字牢牢记住。';
-    this.ui.showNote(
-      '灯下的名字',
-      `锁魂链断开，失踪的少年剑修孟迟跌坐在石龛旁。你说服他先离开湖心岛，回临江养伤。\n\n最后一盏青灯仍不肯熄。${memory}\n\n你终于确认：苏清漪的残魂就在灯巢深处。\n\n任务更新：前往落雁关，调查妖狼与剑修失踪之事。`,
+      ? '平安结传来一声“阿月”。'
+      : '你将“阿月”这个名字牢牢记住。';
+    this.notify(
+      `灯巢已破：孟迟获救回临江养伤。最后一盏青灯仍不肯熄，${memory}苏清漪的残魂就在灯巢深处。任务更新：前往落雁关，调查妖狼与剑修失踪之事。`,
+      'quest',
     );
   }
 
@@ -5326,8 +5785,11 @@ export class Game {
         this.notify(`世界首领「${MONSTERS[monster.type]?.name || monster.type}」已被讨伐，5 分钟后将重新盘踞于此。`, 'quest');
       }
     }
-    // 狼王谷支线「雾夜狐歌」：灰鬃狼霸伏诛
-    if (monsters.some((monster) => monster.groupId === 'wanhe_pack')) this.addFlag('wanhe_tyrant_slain');
+    // 狼王谷支线「雾夜狐歌」：只有真正击杀灰鬃狼霸（狼群首领）才算讨伐成功。
+    // 自由战斗逐只结算，不能因杀掉一只普通狼就提前标记。
+    if (monsters.some((monster) => monster.groupId === 'wanhe_pack' && (monster.type === 'wolf_lord' || monster.boss))) {
+      this.addFlag('wanhe_tyrant_slain');
+    }
     // M25「守关之战」：按波次结算击杀（波次推进统一由 checkM25WaveClear 依据场上存活敌军判定）
     const waveKills = monsters.filter((monster) => monster.m25wave !== undefined).length;
     if (waveKills > 0 && this.state.stage === 26 && this.state.flags.includes('m25_assault_started')) {
@@ -5358,12 +5820,13 @@ export class Game {
       const stats = monsterStats(def, monster.tierOverride ?? this.mapTier(), monster.scale || 1, difficultyOf(this.state));
       const diff = DIFFICULTIES[difficultyOf(this.state)] || DIFFICULTIES.normal;
       const dropBoost = (base) => Math.min(1, base * diff.reward);
-      // 境界远高于怪物效等级时修为递减（最低 20%），避免反复刷低等级怪飞速升级
-      const gap = (Number(this.state.realm) || 0) - (stats.level ?? 0);
-      const expFalloff = gap > 9 ? Math.max(0.2, 1 - (gap - 9) * 0.05) : 1;
-      exp += Math.round(stats.exp * expFalloff);
+      // 击杀修为只由敌人自身决定，与玩家境界无关；手动、托管、测试模式同一套数值。
+      // 主线剧情敌人按 MAINLINE_EXP_SCALE 重定标；野怪按敌人自身档位分层衰减。
+      const isMainlineFoe = monster.mainlineTask != null;
+      const foeExp = Math.round(stats.exp * (isMainlineFoe ? MAINLINE_EXP_SCALE : wildExpScale(stats.level ?? 0, def)));
+      exp += foeExp;
       // 同伴随战历练：获得的修为少于玩家（六成）
-      companionExp += Math.round(stats.exp * expFalloff * 0.6);
+      companionExp += Math.round(foeExp * 0.6);
       lingshi += Math.round(randInt(def.lingshi?.[0] ?? 0, def.lingshi?.[1] ?? 0) * Math.max(1, Math.pow(stats.power, 1.15)) * diff.reward);
       boss ||= Boolean(def.boss);
       const addDrop = (id, amount, name) => {
@@ -5491,7 +5954,7 @@ export class Game {
           this.notify('获得 山门令 ×1、筑基功法残页 ×1', 'item');
           this.setStage(20);
           questTexts.push('提灯人化作一缕青烟散去。夜风里，仿佛有人在笑。');
-          this.pendingEnding = true;
+          this.pendingQuestComplete = 'm19_lantern';
         } else if (
           this.state.stage === 24
           && this.state.flags.includes('m23_fight_started')
@@ -5527,12 +5990,9 @@ export class Game {
     if (waveKills > 0 && this.state.stage === 26 && this.state.flags.includes('m25_assault_started')) {
       this.checkM25WaveClear();
     }
-    // 经验封顶：单次战斗经验不超过当前境界 3 级门槛，避免越级挑战奖励失衡
-    const needCap = (REALMS[Math.min(this.state.realm, REALMS.length - 1)].need || 8) * 3;
-    exp = Math.min(exp, needCap);
     const gainedExp = this.addExp(exp, true);
     // 同伴独立升级：随战获得少量修为；玩家圆满待渡时实际入账为 0
-    const companionGain = Math.min(companionExp, Math.round(needCap * 0.6));
+    const companionGain = companionExp;
     let companionGained = 0;
     if (companionGain > 0) {
       for (const id of this.state.party?.active || []) {
@@ -5541,6 +6001,7 @@ export class Game {
     }
     this.addLingshi(lingshi);
     if (this.activeMainlineId) this.completeMainline(this.activeMainlineId);
+    this.grantBondAffection(monsters, boss);
     // 自由战斗/托管击杀雷劫化身：同样触发渡劫晋升（回合制走 afterCombat，此处幂等）
     if (this.pendingTribulation && monsters.some((monster) => monster?.tribulationRealm != null)) {
       this.completeTribulation();
@@ -5549,6 +6010,27 @@ export class Game {
     }
     this.save();
     return { exp: gainedExp, requestedExp: exp, companionExp: companionGained, lingshi, drops, questText: questTexts.join('\n'), boss };
+  }
+
+  // 并肩杀敌增进情谊：上阵同伴每场胜仗都会增加好感度（道侣亦然，但结缘后不再重复提示）。
+  // 普通胜仗 +2，每多一名敌人 +1，精英 +4，首领 +8，单场至多 +10。
+  grantBondAffection(monsters, boss) {
+    if (!this.state) return;
+    const active = this.state.party?.active || [];
+    if (!active.length) return;
+    // 同门比试与渡劫化身不算并肩杀敌
+    const valid = monsters.filter((monster) => {
+      const def = MONSTERS[monster.type];
+      return def && !monster.dabiMatch && monster.tribulationRealm == null;
+    });
+    if (!valid.length) return;
+    if (this.combat?.open && this.combat.def?.spar) return;
+    let gain = boss ? 8 : 2 + Math.max(0, valid.length - 1);
+    if (!boss && valid.some((monster) => MONSTERS[monster.type]?.elite)) gain = Math.max(gain, 4);
+    gain = Math.min(10, gain);
+    for (const id of active) {
+      this.addAffection(id, gain);
+    }
   }
 
   afterDefeat() {
@@ -5595,6 +6077,33 @@ export class Game {
     return { lost };
   }
 
+  // 剧情战斗胜利后的连锁演出：回合面板结算与自由战斗逐只击杀共用，
+  // 避免自由战斗下 M23 第二名侍者不刷新、通关结局不弹出。
+  handleVictoryFollowups(monsters) {
+    const list = (Array.isArray(monsters) ? monsters : [monsters]).filter(Boolean);
+    if (!list.length) return;
+    const m23 = list.find((monster) => monster.id?.startsWith('m23_hunshi_'));
+    if (m23) {
+      const kills = this.state.counters.m23HunshiKills || 0;
+      if (this.state.stage === 24 && m23.id === 'm23_hunshi_0' && kills < 2) {
+        this.heal(Math.round(this.maxHp * 0.25), Math.round(this.maxQi * 0.25));
+        this.notify('灯阵暂缓。你调息片刻，第二名侍者已挡住去路。', 'quest');
+        setTimeout(() => {
+          if (this.state.stage === 24 && !this.combat?.isOpen) this.startM23Encounter();
+        }, 500);
+      } else if (m23.id === 'm23_hunshi_1' && this.state.flags.includes('lamp_nest_found')) {
+        this.showM23Aftermath();
+      }
+    }
+    if (this.pendingQuestComplete) {
+      const questId = this.pendingQuestComplete;
+      this.pendingQuestComplete = null;
+      setTimeout(() => {
+        if (questId === 'm19_lantern' && this.state.stage === 20) this.showM19QuestComplete();
+      }, 220);
+    }
+  }
+
   afterCombat(result) {
     const defeated = this.activeEnemy;
     const mainlineId = this.activeMainlineId || this.lastCompletedMainlineId;
@@ -5625,27 +6134,21 @@ export class Game {
     } else if (result !== 'victory' && this.pendingTribulation) {
       this.failTribulation();
     }
-    if (result === 'victory' && defeated?.id?.startsWith('m23_hunshi_')) {
-      const kills = this.state.counters.m23HunshiKills || 0;
-      if (this.state.stage === 24 && defeated.id === 'm23_hunshi_0' && kills < 2) {
-        this.heal(Math.round(this.maxHp * 0.25), Math.round(this.maxQi * 0.25));
-        this.notify('灯阵暂缓。你调息片刻，第二名侍者已挡住去路。', 'quest');
-        setTimeout(() => {
-          if (this.state.stage === 24 && !this.combat?.isOpen) this.startM23Encounter();
-        }, 500);
-      } else if (defeated.id === 'm23_hunshi_1' && this.state.flags.includes('lamp_nest_found')) {
-        this.showM23Aftermath();
-      }
-    }
-    if (result === 'victory' && this.pendingEnding) {
-      this.pendingEnding = false;
-      setTimeout(() => this.showEnding(), 220);
-    }
+    if (result === 'victory') this.handleVictoryFollowups(defeated);
     this.save();
   }
 
-  showEnding() {
-    this.ui.showEnding(this);
+  // M19 击退提灯人：只发普通任务完成提示，不弹卷一结局/轮回结算
+  showM19QuestComplete() {
+    const next = STAGES[this.state.stage];
+    const nextText = next
+      ? ` 下一目标：${next.title}——${typeof next.objective === 'function' ? next.objective(this.state) : next.objective}。`
+      : '';
+    this.notify(
+      '任务完成·灯主现踪：提灯人已伏诛，化作一缕青烟散去。奖励：山门令 ×1、筑基功法残页 ×1。'
+        + nextText,
+      'quest',
+    );
   }
 
   showGameCleared() {
@@ -5679,6 +6182,11 @@ export class Game {
 
   resetSave() {
     // 先丢弃内存状态，避免 beforeunload 又把旧存档写回去
+    this.stopRealmCinema();
+    if (this.realmCeremonyTimer) clearTimeout(this.realmCeremonyTimer);
+    this.realmCeremonyTimer = null;
+    this.pendingRealmCeremony = null;
+    this.realmCinemaOpening = false;
     this.state = null;
     this.running = false;
     this.keys.clear();
@@ -6335,19 +6843,56 @@ export class Game {
 
   drawPlayer(ctx, cam) {
     const sprite = getCharacterSprite('player', this.player.dir, this.player.frame);
+    const jump = Math.round(this.player.ceremonyJump || 0);
     this.drawShadow(ctx, this.player.px, this.player.py, 6);
-    ctx.drawImage(sprite, Math.round(this.player.px - 8 - cam.x), Math.round(this.player.py - 20 - cam.y));
+    if (this.realmCinema) {
+      const t = performance.now() / 420;
+      const x = Math.round(this.player.px - cam.x);
+      const y = Math.round(this.player.py - cam.y);
+      ctx.save();
+      ctx.globalAlpha = 0.45 + Math.sin(t) * 0.18;
+      ctx.strokeStyle = '#f2cf79';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(x, y, 12 + Math.sin(t) * 2, 5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 0.7;
+      ctx.fillStyle = '#fff0b0';
+      for (let i = 0; i < 4; i += 1) {
+        const angle = t + i * Math.PI / 2;
+        ctx.fillRect(Math.round(x + Math.cos(angle) * 15), Math.round(y - 12 + Math.sin(angle) * 8), 1, 2);
+      }
+      ctx.restore();
+    }
+    ctx.drawImage(sprite, Math.round(this.player.px - 8 - cam.x), Math.round(this.player.py - 20 - cam.y + jump));
   }
 
   drawNpc(ctx, cam, npc) {
+    if (npc.ceremonyHidden) return;
+    const jump = Math.round(npc.ceremonyJump || 0);
     this.drawShadow(ctx, npc.px, npc.py, 6);
     const frame = npc.moving ? Math.floor(performance.now() / 180) % 2 : 0;
     const sprite = getCharacterSprite(npc.def.sprite, npc.dir, frame);
-    ctx.drawImage(sprite, Math.round(npc.px - 8 - cam.x), Math.round(npc.py - 20 - cam.y));
+    const sx = Math.round(npc.px - 8 - cam.x);
+    const sy = Math.round(npc.py - 20 - cam.y + jump);
+    ctx.drawImage(sprite, sx, sy);
+    if (npc.ceremonySpeaking && this.realmCinema) {
+      const x = Math.round(npc.px - cam.x);
+      const y = Math.round(npc.py - cam.y - 34 + jump);
+      ctx.font = "7px 'Microsoft YaHei', sans-serif";
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      const width = Math.ceil(ctx.measureText(npc.def.name).width) + 8;
+      ctx.fillStyle = 'rgba(8,10,14,0.86)';
+      ctx.fillRect(x - width / 2, y, width, 11);
+      ctx.fillStyle = '#f2cf79';
+      ctx.fillText(npc.def.name, x, y + 2);
+      ctx.textAlign = 'left';
+    }
     if (npc.def.ai && this.aiConfig?.aiEnabled) {
       const t = performance.now() / 700 + npc.seed;
       ctx.fillStyle = `rgba(127,212,184,${0.35 + Math.sin(t) * 0.2})`;
-      ctx.fillRect(Math.round(npc.px - cam.x) - 1, Math.round(npc.py - 25 - cam.y), 2, 2);
+      ctx.fillRect(Math.round(npc.px - cam.x) - 1, Math.round(npc.py - 25 - cam.y + jump), 2, 2);
     }
   }
 
@@ -6642,6 +7187,16 @@ export class Game {
     const key = event.key.toLowerCase();
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'w', 'a', 's', 'd'].includes(key)) {
       event.preventDefault();
+    }
+    if (this.realmCinema) {
+      if (!event.repeat && [' ', 'enter', 'e'].includes(key)) {
+        event.preventDefault();
+        this.realmCinema.next();
+      } else if (key === 'escape') {
+        event.preventDefault();
+        this.realmCinema.skip();
+      }
+      return;
     }
     if (key === 'escape') {
       if (this.ui?.confirmOpen) return;
@@ -6958,8 +7513,21 @@ export class Game {
     // 血色南门（198）不在阶段链上：其剧情位置在任务 85 之后，重演时回到 stage 87（当前主线＝拒绝帝位），
     // 避免沿用 id+1=199 命中 EPILOGUE（"恭喜你已通关"）
     this.state.stage = id === 198 ? 87 : id + 1;
+    this.stopRealmCinema();
+    if (this.realmCeremonyTimer) clearTimeout(this.realmCeremonyTimer);
+    this.realmCeremonyTimer = null;
+    this.realmCinemaOpening = false;
+    this.pendingRealmCeremony = null;
+    // 先断开旧战斗上下文，再关闭面板，避免 finish('flee') 走旧任务/大比结算
     this.activeMainlineId = null;
-    this.lastCompletedMainlineId = null; // 清残留：防止重演后任意战斗胜利补弹旧任务结算/通关画面
+    this.lastCompletedMainlineId = null;
+    this.activeEnemy = null;
+    this.combat?.finish?.('flee');
+    this.resume('combat');
+    this.pendingQuestComplete = null;
+    this.pendingTribulation = null;
+    this.monsters = [];
+    this.encounterCooldown = 0;
     this.loadScene(task.scene, { x: task.x, y: task.y });
     this.save();
     this.ui.closePanel();
@@ -6973,6 +7541,10 @@ export class Game {
     'lamp_nest_found', 'm22_clue_dock', 'm22_clue_stele', 'm22_clue_lake', 'm23_fight_started',
     'midtomb_open', 'stele_insight', 'm25_assault_started', 'm25_wave1_won', 'm25_wave2_won',
     'za_assault_started', 'za_gate_defended',
+    // 早期 Boss / 剧情战斗标记：不清掉会导致重演时 Boss 不再刷新、击杀也不推进
+    'boss_defeated', 'hunshi_repelled', 'disciple', 'spar_guidance',
+    'garden_reported', 'steward_reward', 'duty_taken', 'trial_active',
+    'beast_hunt_complete', 'wanhe_tyrant_slain', 'wanhe_freed',
   ];
   static EARLY_REPLAY_COUNTERS = [
     'bambooKills', 'lingcaoCollected', 'youyaoKills', 'outerJianlingKills', 'midtombJianlingKills', 'm23HunshiKills',
@@ -6995,15 +7567,31 @@ export class Game {
     const i = Number(index);
     if (!Number.isInteger(i) || i < 0 || i > 24 || !STAGES[i]) return { ok: false, message: '早期任务不存在。' };
     if (this.state.stage <= i && !this.state.testMode) return { ok: false, message: '该章节尚未完成，无法重演。' };
+    this.stopRealmCinema();
+    if (this.realmCeremonyTimer) clearTimeout(this.realmCeremonyTimer);
+    this.realmCeremonyTimer = null;
+    this.realmCinemaOpening = false;
+    this.pendingRealmCeremony = null;
     // 早期章节的推进依赖这些标记与计数器，重演时一并清空；后续主线标记也重置，需按序重新完成
     this.state.flags = this.state.flags.filter(
       (flag) => !Game.EARLY_REPLAY_FLAGS.includes(flag) && !/^mainline_\d+$/.test(flag),
     );
     for (const key of Game.EARLY_REPLAY_COUNTERS) delete this.state.counters[key];
-    this.state.gameCleared = false;
-    this.state.stage = i;
+    // 清掉上一轮遗留的战斗引用与地图实体，避免旧 Boss（已死亡/旧阶段）被当作当前目标，
+    // 或旧的回合面板/结算继续生效，表现为“Boss 打不动 / 无法再次触发”。
+    this.activeEnemy = null;
     this.activeMainlineId = null;
     this.lastCompletedMainlineId = null;
+    this.combat?.finish?.('flee');
+    // finish 仅在面板打开时生效；无论是否打开都要解除可能残留的战斗暂停，
+    // 否则重演后角色无法移动、怪物不行动，看起来像 Boss/战斗卡住。
+    this.resume('combat');
+    this.pendingQuestComplete = null;
+    this.pendingTribulation = null;
+    this.monsters = [];
+    this.encounterCooldown = 0;
+    this.state.gameCleared = false;
+    this.state.stage = i;
     if (this.map) {
       this.spawnMonsters();
       this.syncNpcVisibility();
@@ -7129,7 +7717,6 @@ export class Game {
     const itemTier = itemTierForRealm(tier);
     const pills = pillsOfTier(itemTier);
     return {
-      exp: Math.round(240 + tier * 20),
       lingshi: Math.round(160 + tier * 12),
       items: pills.length ? { [pills[0]]: 2 } : { huiqi_dan: 2 },
     };
@@ -7170,6 +7757,7 @@ export class Game {
     const armor = quest.reward?.armor ? this.resolveRewardArmor(quest.reward.armor, capTier) : null;
     return {
       ...quest.reward,
+      exp: 0,
       items: resolvedItems.items,
       armor: armor?.id || null,
       originalArmor: quest.reward?.armor || null,
@@ -7222,9 +7810,9 @@ export class Game {
     delete bounty.active[id];
     bounty.claimed.push(id);
     const reward = quest.regional
-      ? { ...quest.reward, ...this.regionalBountyReward(Number(bounty.regionalTiers[id]) || this.mapTierForScene(quest.scene)) }
+      ? { exp: 0, ...quest.reward, ...this.regionalBountyReward(Number(bounty.regionalTiers[id]) || this.mapTierForScene(quest.scene)) }
       : this.bountyReward(quest);
-    const gainedExp = this.addExp(reward.exp || 0);
+    // 任务奖励不再提供修为，只发灵石/物品/护具
     this.addLingshi(reward.lingshi || 0);
     for (const [item, count] of Object.entries(reward.items || {})) this.addItem(item, count);
     // 区域清剿令不发放套装；原任务堂悬赏护具仍按领奖时境界封顶。
@@ -7236,7 +7824,7 @@ export class Game {
     this.save();
     this.ui.refreshPanel();
     this.notify(`悬赏「${quest.title}」已结清，奖励已入行囊。`, 'quest');
-    return { ok: true, exp: gainedExp, requestedExp: quest.reward.exp || 0 };
+    return { ok: true };
   }
 
   trackBountyKill(type) {

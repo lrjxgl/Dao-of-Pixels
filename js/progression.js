@@ -133,10 +133,10 @@ export const ARMORS = { ...ARMOR_TIER_CONTENT };
 
 export const FORMATIONS = { ...FORMATION_TIER_CONTENT };
 
-// 阵法时效（游戏内天数）：所有阵图统一为 1 天，不随类型或品阶变化。
+// 阵法时效（游戏内天数）：所有阵图统一为半天，不随类型或品阶变化。
 export function formationDurationDays() {
-  // 所有阵图（防御塔、主动阵、属性阵）统一有效 1 个游戏日。
-  return 1;
+  // 所有阵图（防御塔、主动阵、属性阵）统一有效半个游戏日。
+  return 0.5;
 }
 
 export const PROFESSIONS = {
@@ -516,6 +516,24 @@ export function armorStats(templateId, upgrade = 0) {
   );
 }
 
+// 套装总属性 = 全部配件基础属性（未强化时） + 全套额外奖励；用于行囊护具中的套装展示。
+export function armorSetTotalStats(set) {
+  const total = {};
+  for (const templateId of set?.pieces || []) {
+    const base = ARMORS[templateId]?.base || {};
+    for (const [key, value] of Object.entries(base)) {
+      total[key] = (total[key] || 0) + value;
+    }
+  }
+  for (const [key, value] of Object.entries(armorSetBonusStats(set))) {
+    total[key] = (total[key] || 0) + value;
+  }
+  for (const key of ['crit', 'lifesteal', 'skillPower']) {
+    if (total[key]) total[key] = Math.round(total[key] * 10000) / 10000;
+  }
+  return total;
+}
+
 export class Progression {
   constructor(game) {
     this.game = game;
@@ -877,7 +895,7 @@ export class Progression {
       deployedAt: nowMinutes,
       expiresAt: nowMinutes + duration,
     };
-    this.finish(`已布下${def.name}，阵图已消耗。阵法可维持 ${formationDurationDays(def)} 天（游戏时间），到期自动散去。`);
+    this.finish(`已布下${def.name}，阵图已消耗。阵法可维持半天（游戏时间），到期自动散去。`);
     return true;
   }
 
@@ -1098,6 +1116,29 @@ export class Progression {
     this.game.state.lingshi += value;
     this.finish(`护具已售予铁匠，获得 ${value} 灵石。`);
     return { ok: true, value };
+  }
+
+  // 过时护具：等阶比玩家当前物品等阶低两阶及以上的背包护具。
+  staleArmorSales() {
+    const equippedIds = new Set(Object.values(this.data.equippedArmor || {}));
+    const tierLimit = this.game.playerItemTier() - 2;
+    return this.data.armors
+      .filter((armor) => !equippedIds.has(armor.id)
+        && ARMORS[armor.templateId]
+        && (ARMORS[armor.templateId].tier || 1) <= tierLimit)
+      .map((armor) => ({ armor, value: armorSellValue(armor.templateId, armor.upgrade) }));
+  }
+
+  // 一键出售全部过时护具；已装备与未知模板保留。
+  sellStaleArmors() {
+    const sales = this.staleArmorSales();
+    if (!sales.length) return { ok: false, message: '没有等阶低于玩家两阶及以上的护具可售。' };
+    const sellIds = new Set(sales.map(({ armor }) => armor.id));
+    const value = sales.reduce((sum, entry) => sum + entry.value, 0);
+    this.data.armors = this.data.armors.filter((armor) => !sellIds.has(armor.id));
+    this.game.state.lingshi += value;
+    this.finish(`已出售 ${sales.length} 件过时护具，获得 ${value} 灵石。`);
+    return { ok: true, count: sales.length, value };
   }
 
   listWeapon(weaponId, price) {
